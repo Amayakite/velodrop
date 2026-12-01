@@ -174,9 +174,109 @@ func checkTerminalIntakeAndCommandInstall() throws {
     check(try Data(contentsOf: command) == Data("another command".utf8))
 }
 
+
+func checkSiteRulesAndLearning() throws {
+    check(SiteKey.host(from: "https://Downloads.Example.com:8443/path?q=1") == "downloads.example.com")
+    check(SiteKey.host(from: "*.example.com") == "example.com")
+    check(SiteKey.host(from: ".example.com.") == "example.com")
+    check(SiteKey.host(from: "ftp://example.com") == nil)
+    check(SiteKey.host(from: "   ") == nil)
+    check(SiteKey.host(from: "https://user:pass@example.com") == nil)
+    check(SiteKey.site(for: "dl.cdn.example.com") == "example.com")
+    check(SiteKey.site(for: "a.files.example.co.uk") == "example.co.uk")
+    check(SiteKey.site(for: "mirror.example.com.cn") == "example.com.cn")
+    check(SiteKey.site(for: "someone.github.io") == "someone.github.io")
+    check(SiteKey.site(for: "assets.someone.github.io") == "someone.github.io")
+    check(SiteKey.site(for: "192.168.1.20") == "192.168.1.20")
+    check(SiteKey.isLoopback("127.0.0.1") && SiteKey.isLoopback("localhost") && !SiteKey.isLoopback("example.com"))
+    check(SiteKey.matches(host: "dl.example.com", rule: "example.com"))
+    check(!SiteKey.matches(host: "badexample.com", rule: "example.com"))
+    check(FileTypeList.parse("zip, .DMG ISO;zip *.pkg") == ["zip", "dmg", "iso", "pkg"])
+    check(FileTypeList.parse("../etc tar.gz").isEmpty)
+
+    // Rules written by 0.9 stay readable, and the text list becomes site rules.
+    let legacy = Data(#"{"enabled":true,"minimumMiB":5,"excludedHosts":"a.com\nhttps://b.com/x, a.com"}"#.utf8)
+    let decoded = try JSONDecoder().decode(BrowserRules.self, from: legacy)
+    check(decoded.minimumMiB == 5 && decoded.siteRules.isEmpty && !decoded.takeUnknownSize && decoded.pausedUntil == nil)
+    check(BrowserRules.legacyHosts(decoded.excludedHosts) == ["a.com", "b.com"])
+    let rules = BrowserRules(siteRules: [SiteRule(host: "example.com", mode: .velodrop)],
+                             skipExtensions: ["ics"], alwaysExtensions: ["dmg"], takeUnknownSize: true,
+                             pausedUntil: 1_800_000_000_000)
+    check(try JSONDecoder().decode(BrowserRules.self, from: JSONEncoder().encode(rules)) == rules)
+
+    // Declines lead to one suggestion at the threshold; acceptance resets them.
+    var memory = SiteMemory()
+    let now = Date()
+    check(memory.recordDecline(site: "example.com", at: now) == nil)
+    check(memory.recordDecline(site: "example.com", at: now) == nil)
+    memory.recordAcceptance(site: "example.com")
+    check(memory.recordDecline(site: "example.com", at: now) == nil)
+    check(memory.recordDecline(site: "example.com", at: now) == nil)
+    let suggestion = memory.recordDecline(site: "example.com", at: now)
+    check(suggestion?.reason == .declines && suggestion?.count == 3)
+    // Old declines fall out of the window.
+    var stale = SiteMemory()
+    let old = now.addingTimeInterval(-SiteMemory.window - 60)
+    _ = stale.recordDecline(site: "old.com", at: old)
+    _ = stale.recordDecline(site: "old.com", at: old)
+    check(stale.recordDecline(site: "old.com", at: now) == nil)
+    // A quiet period suppresses suggestions.
+    memory.quiet(site: "example.com", until: now.addingTimeInterval(3600))
+    for _ in 0..<4 { check(memory.recordDecline(site: "example.com", at: now) == nil) }
+    // Failures suggest sooner.
+    check(memory.recordFailure(site: "fails.com", at: now) == nil)
+    check(memory.recordFailure(site: "fails.com", at: now)?.reason == .failures)
+    memory.resetCounts(site: "fails.com")
+    check(memory.recordFailure(site: "fails.com", at: now) == nil)
+    // Connection limits only shrink and survive a round trip.
+    memory.limitConnections(site: "slow.com", to: 4)
+    memory.limitConnections(site: "slow.com", to: 1)
+    memory.limitConnections(site: "slow.com", to: 6)
+    check(memory.connectionLimit(site: "slow.com") == 1)
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
+    defer { try? FileManager.default.removeItem(at: file) }
+    try memory.save(to: file)
+    let loaded = SiteMemory.load(from: file)
+    check(loaded.connectionLimit(site: "slow.com") == 1 && Set(loaded.sites.keys) == Set(memory.sites.keys))
+    memory.clearConnectionLimits()
+    check(memory.connectionLimits.isEmpty)
+
+    // Commands from the popup reach the app through the inbox.
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let workspace = Workspace(root: root, destination: root.appendingPathComponent("Downloads"))
+    try workspace.prepare()
+    try workspace.submit(SiteCommand.site("example.com", mode: .browser))
+    try workspace.submit(SiteCommand.pause(minutes: 99_999))
+    let commands = workspace.siteCommands().map(\.1)
+    check(commands.count == 2 && workspace.incoming().isEmpty && workspace.terminalSubmissions().isEmpty)
+    check(commands.contains { $0.kind == .pause && $0.minutes == 24 * 60 })
+}
+
+func checkEngineDiagnostics() {
+    check(EngineDiagnostics.httpStatus(from: "The response status is not successful. status=403") == 403)
+    check(EngineDiagnostics.httpStatus(from: "Resource not found") == nil)
+    check(EngineDiagnostics.httpStatus(from: nil) == nil)
+    check(EngineDiagnostics.looksLikeWebPage(Data("\u{FEFF}  <!DOCTYPE html><html>".utf8)))
+    check(EngineDiagnostics.looksLikeWebPage(Data("<html lang=en>".utf8)))
+    check(!EngineDiagnostics.looksLikeWebPage(Data([0x50, 0x4B, 0x03, 0x04])))
+    check(!EngineDiagnostics.looksLikeWebPage(Data("{\"html\": true}".utf8)))
+    check(EngineDiagnostics.expectsWebPage(name: "page.HTML", mimeType: nil))
+    check(EngineDiagnostics.expectsWebPage(name: "download", mimeType: "text/html"))
+    check(!EngineDiagnostics.expectsWebPage(name: "archive.zip", mimeType: "application/zip"))
+    check(EngineDiagnostics.isUnwritten(Data(count: 512)) && !EngineDiagnostics.isUnwritten(Data([0, 1])))
+
+    let headers = BrowserHeaders(["user-agent": "Browser/1", "sec-fetch-mode": "navigate",
+                                  "cookie": "a=b", "x-other": "dropped"])
+    check(headers.userAgent == "Browser/1")
+    check(headers.scopedFields == ["Sec-Fetch-Mode": "navigate", "Cookie": "a=b"])
+}
+
 try checkCollisionPoliciesAndBrowserOutcomes()
 try checkBrowserInputCannotSetDestinationOrCredentials()
 try checkHandoffAndPublishKeepExistingFileAndQuarantine()
 try checkBrowserHistoryAndRequestPrivacy()
 try checkTerminalIntakeAndCommandInstall()
+try checkSiteRulesAndLearning()
+checkEngineDiagnostics()
 print("Core checks passed.")

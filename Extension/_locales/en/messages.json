@@ -15,7 +15,7 @@
     "message": "This extension only passes browser downloads to VeloDrop. All settings live in the VeloDrop app."
   },
   "bridgeHint": {
-    "message": "Use VeloDrop Settings to change which downloads are taken over, the minimum size, and sites that stay in the browser."
+    "message": "Adjust takeover, sizes, file types, and site rules in VeloDrop Settings. Changes here are saved there too."
   },
   "openVeloDrop": {
     "message": "Open VeloDrop Settings"
@@ -32,16 +32,55 @@
   "minimumShort": {
     "message": "Min $SIZE$ MiB",
     "placeholders": {
-      "size": { "content": "$1" }
+      "size": {
+        "content": "$1"
+      }
     }
   },
   "excludedShort": {
     "message": "$COUNT$ sites kept in the browser",
     "placeholders": {
-      "count": { "content": "$1" }
+      "count": {
+        "content": "$1"
+      }
     }
   },
   "excludedNone": {
     "message": "No excluded sites"
+  },
+  "takeoverPausedUntil": {
+    "message": "Paused until $TIME$",
+    "placeholders": {
+      "time": {
+        "content": "$1"
+      }
+    }
+  },
+  "pauseTakeover": {
+    "message": "Pause takeover for 30 minutes"
+  },
+  "resumeTakeover": {
+    "message": "Resume takeover"
+  },
+  "siteInBrowser": {
+    "message": "Uses the browser"
+  },
+  "siteAlwaysVeloDrop": {
+    "message": "Always VeloDrop"
+  },
+  "siteFollowsRules": {
+    "message": "Follows your rules"
+  },
+  "siteKeepInBrowser": {
+    "message": "Use the browser on this site"
+  },
+  "siteResume": {
+    "message": "Let VeloDrop take over here again"
+  },
+  "menuDownloadLink": {
+    "message": "Download Link with VeloDrop"
+  },
+  "menuBrowserDownload": {
+    "message": "Download Link with the Browser"
   }
 }

@@ -64,6 +64,9 @@ cp "$engine/aria2-1.37.0/COPYING" "$resources/Notices/aria2-COPYING.txt"
 cp "$engine/aria2-1.37.0/LICENSE.OpenSSL" "$resources/Notices/aria2-LICENSE.OpenSSL.txt"
 cp Scripts/build-engine.sh Scripts/aria2-scoped-headers.patch "$resources/Notices/"
 cp "$engine/aria2-1.37.0.tar.xz" "$resources/Notices/"
+# The engine links OpenSSL statically under the Apache License 2.0.
+openssl_license=("$engine"/openssl-3.*/LICENSE.txt)
+cp "${openssl_license[0]}" "$resources/Notices/OpenSSL-LICENSE.txt"
 cat > "$contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">

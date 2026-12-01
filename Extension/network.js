@@ -4,17 +4,27 @@ export const networkPermissions = {
   origins: ["http://*/*", "https://*/*"],
 };
 
-const allowedHeaders = new Set(["accept", "accept-language", "user-agent", "referer", "cookie", "authorization"]);
+// Headers VeloDrop may repeat. Besides the session headers, these make its
+// request match the browser's own, which some servers check before serving a file.
+const allowedHeaders = new Set([
+  "accept", "accept-language", "user-agent", "referer", "cookie", "authorization",
+  "sec-ch-ua", "sec-ch-ua-mobile", "sec-ch-ua-platform",
+  "sec-fetch-dest", "sec-fetch-mode", "sec-fetch-site", "sec-fetch-user", "upgrade-insecure-requests",
+]);
+// Captured only while the user lets VeloDrop reuse the browser session.
+const sessionHeaders = new Set(["cookie", "authorization"]);
 const recent = new Map();
 const maxAge = 15_000;
 
 export function observeBrowserRequests(reuseEnabled = () => true) {
   if (!api.webRequest) return;
   const capture = request => {
-    if (!reuseEnabled() || request.tabId < 0) return;
+    if (request.tabId < 0) return;
+    const session = reuseEnabled();
     const fields = Object.fromEntries((request.requestHeaders ?? [])
-      .filter(header => allowedHeaders.has(header.name.toLowerCase()) && typeof header.value === "string")
-      .map(header => [header.name.toLowerCase(), header.value]));
+      .map(header => [header.name.toLowerCase(), header.value])
+      .filter(([name, value]) => allowedHeaders.has(name) && typeof value === "string" &&
+        (session || !sessionHeaders.has(name))));
     recent.delete(request.requestId);
     recent.set(request.requestId, { url: request.url, method: request.method, fields, at: Date.now() });
     while (recent.size > 128) recent.delete(recent.keys().next().value);
@@ -108,14 +118,27 @@ function takeRecent(url) {
     }
     if (entry.url !== url) continue;
     recent.delete(id);
+    // Two recent requests for the same URL with different methods or
+    // credentials cannot be told apart. Other headers, such as fetch metadata
+    // from a prefetch, may differ; the latest request wins.
     if (result && (entry.method !== result.method ||
-        Object.keys(entry.fields).some(key => entry.fields[key] !== result.fields[key]) ||
-        Object.keys(result.fields).some(key => result.fields[key] !== entry.fields[key]))) {
+        [...sessionHeaders].some(key => entry.fields[key] !== result.fields[key]))) {
       return { ambiguous: true };
     }
     result = entry;
   }
   return result;
+}
+
+/// The Referer a browser sends with its default policy,
+/// strict-origin-when-cross-origin, reduced to the page's origin: nothing when
+/// an HTTPS page links to an HTTP file, otherwise the page origin.
+export function policyReferrer(page, target) {
+  let referer;
+  try { referer = new URL(page); } catch { return undefined; }
+  if (!["http:", "https:"].includes(referer.protocol) || referer.username || referer.password) return undefined;
+  if (referer.protocol === "https:" && target.protocol === "http:") return undefined;
+  return referer.origin + "/";
 }
 
 function matchesBypass(url, entry) {
@@ -174,7 +197,7 @@ function firefoxProxy(url, value) {
   return server ? { mode: "fixed", endpoint: server } : null;
 }
 
-async function browserProxy(url) {
+export async function browserProxy(url) {
   if (!api.proxy?.settings) return { mode: "system" };
   const { value } = await api.proxy.settings.get({ incognito: false });
   if (value.proxyType !== undefined) return firefoxProxy(url, value);
@@ -201,23 +224,22 @@ async function browserProxy(url) {
 }
 
 export async function requestContext(item, url, reuseHeaders = true) {
-  const granted = reuseHeaders && await api.permissions.contains(networkPermissions);
+  const granted = await api.permissions.contains(networkPermissions);
   const final = granted ? takeRecent(url.href) : undefined;
   const initial = item.url === url.href ? final : (granted ? takeRecent(item.url) : undefined);
   if (final?.ambiguous || initial?.ambiguous ||
       (final && final.method !== "GET") || (initial && initial.method !== "GET")) return null;
   const proxy = await browserProxy(url);
   if (!proxy) return null;
-  const headers = { "user-agent": navigator.userAgent, ...(final?.fields ?? {}) };
-  if (!headers.referer && item.referrer && item.url === url.href) {
-    let referer;
-    try { referer = new URL(item.referrer); } catch { return { headers, proxy }; }
-    if (["http:", "https:"].includes(referer.protocol) && !referer.username && !referer.password) {
-      if (referer.origin === url.origin) {
-        // Browser history may expose a broader page URL than its actual Referer policy.
-        headers.referer = referer.origin + "/";
-      }
-    }
+  const fields = Object.fromEntries(Object.entries(final?.fields ?? {})
+    .filter(([name]) => reuseHeaders || !sessionHeaders.has(name)));
+  const headers = { "user-agent": navigator.userAgent, ...fields };
+  if (!headers.referer && item.referrer) {
+    // Browser history may expose a broader page URL than its actual Referer
+    // policy, so send only the origin. Many file hosts check that the
+    // download came from their own pages.
+    const referer = policyReferrer(item.referrer, url);
+    if (referer) headers.referer = referer;
   }
   return { headers, proxy, method: initial?.method };
 }

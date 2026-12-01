@@ -8,21 +8,99 @@ struct EngineStatus: Decodable {
     let downloadSpeed: String?
     let connections: String?
     let errorCode: String?
+    let errorMessage: String?
+    let bitfield: String?
+    let numPieces: String?
 
     var total: Int64 { Int64(totalLength ?? "") ?? 0 }
     var received: Int64 { Int64(completedLength ?? "") ?? 0 }
     var speed: Int64 { Int64(downloadSpeed ?? "") ?? 0 }
     var peers: Int { Int(connections ?? "") ?? 0 }
+    var httpStatus: Int? { EngineDiagnostics.httpStatus(from: errorMessage) }
+
+    var pieces: PieceMap? {
+        guard let bitfield, let count = Int(numPieces ?? ""), count > 1 else { return nil }
+        return PieceMap(hex: bitfield, count: count)
+    }
+
+    /// Failures that more parallel connections can cause: the server refuses or
+    /// throttles extra range requests while the first one is allowed.
+    var mayBeConnectionLimit: Bool {
+        if let code = httpStatus { return [403, 429, 503].contains(code) }
+        return errorCode == "29"
+    }
 
     var explanation: String {
+        if let code = httpStatus {
+            switch code {
+            case 401, 403:
+                return String(localized: "The server refused this download (HTTP \(code)). It may need your browser session.")
+            case 404, 410:
+                return String(localized: "The file is no longer on the server (HTTP \(code)).")
+            case 429:
+                return String(localized: "The server is limiting requests (HTTP 429). Try fewer connections.")
+            case 500...599:
+                return String(localized: "The server had a problem (HTTP \(code)). Try again later.")
+            default:
+                return String(localized: "The server returned HTTP \(code).")
+            }
+        }
         switch errorCode {
         case "2": return String(localized: "The server timed out.")
         case "3": return String(localized: "The file is unavailable or requires a browser session.")
         case "9": return String(localized: "The disk is out of space.")
         case "12", "13", "14": return String(localized: "The partial file could not be resumed.")
+        case "19": return String(localized: "The server name could not be resolved.")
         case "22": return String(localized: "The server returned an unexpected response.")
         case "24": return String(localized: "The server rejected this download.")
+        case "29": return String(localized: "The server is busy. Try again later.")
         default: return String(localized: "The download failed. You can retry it.")
+        }
+    }
+}
+
+/// Which pieces of a download are complete, decoded from aria2's bitfield.
+struct PieceMap: Equatable {
+    let count: Int
+    private let bits: [UInt8]
+
+    init?(hex: String, count: Int) {
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(hex.utf8.count / 2)
+        var high: UInt8?
+        for character in hex.utf8 {
+            let value: UInt8
+            switch character {
+            case 48...57: value = character - 48
+            case 97...102: value = character - 87
+            case 65...70: value = character - 55
+            default: return nil
+            }
+            if let first = high {
+                bytes.append(first << 4 | value)
+                high = nil
+            } else {
+                high = value
+            }
+        }
+        guard count > 0, bytes.count * 8 >= count else { return nil }
+        self.count = count
+        self.bits = bytes
+    }
+
+    func isComplete(_ index: Int) -> Bool {
+        guard index >= 0, index < count else { return false }
+        return bits[index / 8] & (0x80 >> UInt8(index % 8)) != 0
+    }
+
+    /// Completion of each cell when the pieces are grouped into `cells` cells.
+    func fractions(cells: Int) -> [Double] {
+        let cells = max(1, min(cells, count))
+        return (0..<cells).map { cell in
+            let start = cell * count / cells
+            let end = max(start + 1, (cell + 1) * count / cells)
+            let done = (start..<end).filter(isComplete).count
+            return Double(done) / Double(end - start)
         }
     }
 }
@@ -39,10 +117,17 @@ final class AriaEngine {
     private var limits: [UUID: Int] = [:]
     private var speeds: [UUID: Int64] = [:]
     private var globalConfiguration = ""
+    private let trustStore: URL?
 
-    init(executable: URL, workingDirectory: URL) {
+    /// Sent when no browser user agent is known, for example for links added in
+    /// VeloDrop. Some servers refuse the default "aria2/<version>" agent outright.
+    static let defaultUserAgent =
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
+
+    init(executable: URL, workingDirectory: URL, trustStore: URL? = nil) {
         self.executable = executable
         self.workingDirectory = workingDirectory
+        self.trustStore = trustStore
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 2
         configuration.timeoutIntervalForResource = 3
@@ -69,13 +154,23 @@ final class AriaEngine {
         let child = Process()
         child.executableURL = executable
         child.currentDirectoryURL = workingDirectory
-        child.arguments = [
+        var arguments = [
             "--no-conf=true", "--no-netrc=true", "--enable-rpc=true",
             "--rpc-listen-all=false", "--rpc-listen-port=\(port)", "--rpc-secret=\(secret)",
             "--disable-ipv6=true", "--stop-with-process=\(ProcessInfo.processInfo.processIdentifier)",
             "--max-concurrent-downloads=3", "--auto-save-interval=1",
             "--summary-interval=0", "--console-log-level=error",
+            // Browsers never send Want-Digest. Servers and firewalls use it to
+            // recognize aria2, and some answer it with 400 Bad Request.
+            "--no-want-digest-header=true",
+            "--user-agent=\(Self.defaultUserAgent)",
         ]
+        // The engine uses OpenSSL, which does not read the macOS keychain.
+        // Give it the roots macOS trusts so certificate checks match the system.
+        if let trustStore, (try? TrustStore.export(to: trustStore)) != nil {
+            arguments.append("--ca-certificate=\(trustStore.path)")
+        }
+        child.arguments = arguments
         child.standardOutput = FileHandle.nullDevice
         child.standardError = FileHandle.nullDevice
         try child.run()
@@ -119,7 +214,11 @@ final class AriaEngine {
                 "max-tries": "3", "retry-wait": "2", "connect-timeout": "8", "timeout": "15",
                 "http-proxy": address, "https-proxy": address, "all-proxy": address, "no-proxy": "",
             ]
-            if let fields = headers?.fields, !fields.isEmpty {
+            // The user agent describes the client, not the session, so it also
+            // applies after redirects. Other browser headers stay scoped to the
+            // original URL by the bundled aria2 patch.
+            if let agent = headers?.userAgent { options["user-agent"] = agent }
+            if let fields = headers?.scopedFields, !fields.isEmpty {
                 options["header"] = ["X-VeloDrop-Request-URL: " + url.absoluteString]
                     + fields.sorted(by: { $0.key < $1.key }).map { "\($0.key): \($0.value)" }
             }
@@ -165,7 +264,8 @@ final class AriaEngine {
 
     func statuses(_ ids: [UUID]) async throws -> [UUID: EngineStatus] {
         guard !ids.isEmpty else { return [:] }
-        let properties = ["status", "totalLength", "completedLength", "downloadSpeed", "connections", "errorCode"]
+        let properties = ["status", "totalLength", "completedLength", "downloadSpeed", "connections",
+                          "errorCode", "errorMessage", "bitfield", "numPieces"]
         let calls: [[String: Any]] = ids.map { request("aria2.tellStatus", [gid($0), properties], id: $0.uuidString) }
         let data = try await post(calls)
         let replies = try JSONDecoder().decode([RPCReply<EngineStatus>].self, from: data)

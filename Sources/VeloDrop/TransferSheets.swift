@@ -160,14 +160,26 @@ struct DownloadConfirmationView: View {
                     .buttonStyle(VDSecondaryButtonStyle(compact: true))
             }
             Text(directory.path(percentEncoded: false))
-                .font(.system(size: 10.5, design: .monospaced))
+                .font(.system(size: 11, design: .monospaced))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
+            if let free = freeSpace {
+                let tight = transfer.total > 0 && free < transfer.total
+                Label(tight ? "Not enough space: \(Format.bytes(free)) available"
+                            : "\(Format.bytes(free)) available", systemImage: tight ? "exclamationmark.triangle.fill" : "internaldrive")
+                    .font(.system(size: 11))
+                    .foregroundStyle(tight ? VD.orange : .secondary)
+            }
         }
         .vdCard(padding: 12)
+    }
+
+    private var freeSpace: Int64? {
+        let values = try? directory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+        return values?.volumeAvailableCapacityForImportantUsage
     }
 
     private var optionsCard: some View {
@@ -228,6 +240,8 @@ struct DownloadConfirmationView: View {
                 else { Text("Use Browser") }
             }
                 .buttonStyle(VDSecondaryButtonStyle())
+                .keyboardShortcut("b", modifiers: .command)
+                .help("⌘B")
             Button("Use VeloDrop") {
                 model.confirm(transfer, into: directory, connections: connections,
                               name: filename, later: later, filePolicy: filePolicy)
@@ -334,11 +348,11 @@ struct TransferDetailsView: View {
     private func detailRow(_ title: LocalizedStringKey, _ value: String, monospaced: Bool = false) -> some View {
         HStack(alignment: .top, spacing: 12) {
             Text(title)
-                .font(.system(size: 10.5))
+                .font(.system(size: 11.5))
                 .foregroundStyle(.secondary)
-                .frame(width: 92, alignment: .leading)
+                .frame(width: 96, alignment: .leading)
             Text(value)
-                .font(.system(size: monospaced ? 9.5 : 10.5, design: monospaced ? .monospaced : .default))
+                .font(.system(size: monospaced ? 10.5 : 11.5, design: monospaced ? .monospaced : .default))
                 .multilineTextAlignment(.leading)
                 .lineLimit(4)
                 .truncationMode(.middle)
@@ -378,7 +392,7 @@ struct DownloadProgressView: View {
                     progressCard(item)
                     tuningCard(item)
                     Text("Changing connections briefly reconnects the download. Actual connections depend on file size and server support.")
-                        .font(.system(size: 9.5))
+                        .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     if let message = item.message, item.state == .failed {
@@ -449,12 +463,16 @@ struct DownloadProgressView: View {
                 Text(item.fraction.map { String(format: "%.0f%%", $0 * 100) } ?? "—")
                     .font(.system(size: 38, weight: .bold, design: .rounded))
                     .monospacedDigit()
+                    .contentTransition(.numericText())
+                    .animation(.snappy, value: item.fraction)
                 Spacer()
                 VStack(alignment: .trailing, spacing: 1) {
                     Text(item.state == .downloading ? Format.rate(item.speed) : "—")
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(item.state == .downloading ? VD.accent : .secondary)
                         .monospacedDigit()
+                        .contentTransition(.numericText())
+                        .animation(.snappy, value: item.speed)
                     Text(item.remainingText)
                         .font(.system(size: 10))
                         .foregroundStyle(.secondary)
@@ -462,12 +480,31 @@ struct DownloadProgressView: View {
                 }
             }
             VDProgressBar(fraction: item.fraction, tint: item.state.tint, height: 9)
+                .animation(.smooth, value: item.fraction)
+            if let samples = model.speedHistory[item.id], samples.count > 2, item.state == .downloading {
+                SpeedSparkline(samples: samples, width: nil, height: 40, lineWidth: 1.6)
+                    .padding(.top, 2)
+            }
+            if let map = model.pieceMaps[item.id], !item.state.terminal {
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack {
+                        SectionEyebrow(text: "Pieces")
+                        Spacer()
+                        Text("\(map.count) pieces")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.tertiary)
+                            .monospacedDigit()
+                    }
+                    PieceMapView(map: map, tint: item.state.tint)
+                }
+                .padding(.top, 4)
+            }
             HStack {
                 Text(item.total > 0
                      ? String(localized: "\(Format.bytes(item.received)) of \(Format.bytes(item.total))")
                      : Format.bytes(item.received))
                 Spacer()
-                Text("\(item.connections) connections")
+                Text("\(item.connections) of \(model.effectiveConnections(item)) connections")
             }
             .font(.system(size: 10))
             .foregroundStyle(.secondary)
@@ -551,7 +588,7 @@ struct DownloadProgressView: View {
             VStack(alignment: .leading, spacing: 3) {
                 SectionEyebrow(text: "Save files to")
                 Text(item.finalPath ?? model.workspace.directory(for: item).path)
-                    .font(.system(size: 9.5, design: .monospaced))
+                    .font(.system(size: 10.5, design: .monospaced))
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
                     .truncationMode(.middle)

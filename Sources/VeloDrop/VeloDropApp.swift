@@ -30,19 +30,107 @@ final class AppLifecycle: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private weak var foregroundWindow: NSWindow?
     private var downloadsWindow: NSWindow?
 
+    private var popover: NSPopover?
+    private var suggestionPanel: NSPanel?
+    private var suggestionID: String?
+    private let dockProgress = DockProgressView()
+
     private func updateStatusItem() {
         withObservationTracking {
-            statusItem?.button?.image = NSImage(systemSymbolName: model.activeCount > 0
-                ? "arrow.down.circle.fill" : "arrow.down.circle", accessibilityDescription: "VeloDrop")
+            let progress = model.overallProgress
+            statusItem?.button?.image = progress.map(StatusIcon.progress)
+                ?? StatusIcon.idle(active: model.activeCount > 0)
             statusItem?.button?.toolTip = "VeloDrop · " + Format.rate(model.rate)
+            updateDock(activeCount: model.activeCount, progress: progress)
         } onChange: { [weak self] in
             DispatchQueue.main.async { self?.updateStatusItem() }
         }
     }
 
+    private func updateDock(activeCount: Int, progress: Double?) {
+        let tile = NSApp.dockTile
+        tile.badgeLabel = activeCount > 0 ? "\(activeCount)" : nil
+        if let progress {
+            dockProgress.progress = progress
+            if tile.contentView !== dockProgress {
+                dockProgress.frame = NSRect(origin: .zero, size: tile.size)
+                tile.contentView = dockProgress
+            }
+        } else if tile.contentView != nil {
+            tile.contentView = nil
+        }
+        tile.display()
+    }
+
     @objc private func statusItemClicked() {
-        if let confirmationWindow { present(confirmationWindow) }
-        else { openDownloads() }
+        if let confirmationWindow {
+            present(confirmationWindow)
+            return
+        }
+        if let popover, popover.isShown {
+            popover.performClose(nil)
+            return
+        }
+        guard let button = statusItem?.button else { return }
+        let panel = NSPopover()
+        panel.behavior = .transient
+        panel.animates = true
+        panel.contentViewController = NSHostingController(rootView: MenuBarPanel(
+            model: model,
+            openDownloads: { [weak self, weak panel] in panel?.performClose(nil); self?.openDownloads() },
+            openPreferences: { [weak self, weak panel] in panel?.performClose(nil); self?.openPreferences() },
+            showProgress: { [weak self, weak panel] id in panel?.performClose(nil); self?.openProgress(id) }
+        ))
+        popover = panel
+        panel.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        panel.contentViewController?.view.window?.makeKey()
+    }
+
+    private func observeSiteSuggestion() {
+        withObservationTracking {
+            _ = model.siteSuggestion
+        } onChange: { [weak self] in
+            DispatchQueue.main.async {
+                self?.updateSuggestionPanel()
+                self?.observeSiteSuggestion()
+            }
+        }
+    }
+
+    /// Shows the "keep this site in the browser" question in a small floating
+    /// panel that does not take focus from the browser the user just returned to.
+    private func updateSuggestionPanel() {
+        guard let suggestion = model.siteSuggestion else {
+            suggestionPanel?.close()
+            suggestionPanel = nil
+            suggestionID = nil
+            return
+        }
+        guard suggestionID != suggestion.id else { return }
+        suggestionPanel?.close()
+        suggestionID = suggestion.id
+        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 380, height: 180),
+                            styleMask: [.titled, .closable, .nonactivatingPanel, .fullSizeContentView],
+                            backing: .buffered, defer: false)
+        panel.titleVisibility = .hidden
+        panel.titlebarAppearsTransparent = true
+        panel.isFloatingPanel = true
+        panel.level = .floating
+        panel.hidesOnDeactivate = false
+        panel.becomesKeyOnlyIfNeeded = true
+        panel.isReleasedWhenClosed = false
+        panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+        panel.delegate = self
+        let hosting = NSHostingController(rootView: SiteSuggestionView(suggestion: suggestion, model: model))
+        panel.contentViewController = hosting
+        hosting.view.layoutSubtreeIfNeeded()
+        let size = hosting.view.fittingSize
+        if size.width > 1, size.height > 1 { panel.setContentSize(size) }
+        let screen = activeScreen().visibleFrame
+        panel.setFrameOrigin(NSPoint(x: screen.maxX - panel.frame.width - 18,
+                                     y: screen.maxY - panel.frame.height - 18))
+        suggestionPanel = panel
+        panel.orderFrontRegardless()
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
@@ -105,6 +193,10 @@ final class AppLifecycle: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
+        if sender === suggestionPanel {
+            model.answerSiteSuggestion(.keepUsingVeloDrop)
+            return false
+        }
         if sender === confirmationWindow {
             if let item = model.confirmation, item.id == confirmingID { model.cancel(item) }
             return false
@@ -135,6 +227,18 @@ final class AppLifecycle: NSObject, NSApplicationDelegate, NSWindowDelegate {
         item.button?.target = self
         item.button?.action = #selector(statusItemClicked)
         updateStatusItem()
+        observeSiteSuggestion()
+        updateSuggestionPanel()
+        Notifier.shared.configure()
+        Notifier.shared.onShow = { [weak self] id in self?.openProgress(id) }
+        Notifier.shared.onOpen = { [weak self] id in
+            guard let self, let item = self.model.transfers.first(where: { $0.id == id }) else { return }
+            self.model.openFile(item)
+        }
+        Notifier.shared.onReveal = { [weak self] id in
+            guard let self, let item = self.model.transfers.first(where: { $0.id == id }) else { return }
+            self.model.reveal(item)
+        }
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.model.onConfirmationChanged = { [weak self] in self?.scheduleConfirmationUpdate() }
@@ -245,6 +349,13 @@ final class AppLifecycle: NSObject, NSApplicationDelegate, NSWindowDelegate {
             downloadsWindow?.styleMask.insert([.resizable, .fullSizeContentView])
             downloadsWindow?.titleVisibility = .hidden
             downloadsWindow?.titlebarAppearsTransparent = true
+            // An empty unified toolbar gives the title bar the height of the
+            // VeloDrop top bar and centers the window buttons in it, so the
+            // top bar can sit in the title bar instead of below it.
+            let toolbar = NSToolbar(identifier: "VeloDropDownloads")
+            downloadsWindow?.toolbar = toolbar
+            downloadsWindow?.toolbarStyle = .unified
+            downloadsWindow?.titlebarSeparatorStyle = .none
             downloadsWindow?.contentMinSize = NSSize(width: 820, height: 540)
         }
         present(downloadsWindow)

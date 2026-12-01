@@ -57,7 +57,9 @@ const fixture = createServer((request, response) => {
     response.writeHead(404).end();
     return;
   }
-  const browser = !request.headers["want-digest"];
+  // Browsers always send Accept-Encoding. VeloDrop's engine does not, and it no
+  // longer sends aria2's Want-Digest header either.
+  const browser = Boolean(request.headers["accept-encoding"]);
   const hasSession = request.headers.cookie === "vd_fixture=allowed";
   if (["authenticated.zip", "captured-headers.zip"].includes(route) && !hasSession) {
     response.writeHead(403).end();
@@ -73,7 +75,11 @@ const fixture = createServer((request, response) => {
     return;
   }
   const match = /^bytes=(\d+)-(\d*)$/.exec(request.headers.range ?? "");
-  calls.push({ route, browser, range: request.headers.range, since: Date.now() });
+  calls.push({
+    route, browser, range: request.headers.range, since: Date.now(),
+    wantDigest: Boolean(request.headers["want-digest"]), referer: request.headers.referer,
+    userAgent: request.headers["user-agent"],
+  });
   if (route === "parallel.zip" && !browser) {
     liveParallelRequests += 1;
     peakParallelRequests = Math.max(peakParallelRequests, liveParallelRequests);
@@ -371,6 +377,10 @@ try {
   assert.equal(records().find(item => item.name === "parallel.zip").sourceBrowser, browserID);
   assert.equal(sha256(join(nativeDownloads, "parallel.zip")), digest);
   assert.equal(existsSync(join(browserDownloads, "parallel.zip")), false);
+  const nativeCalls = calls.filter(call => call.route === "parallel.zip" && !call.browser);
+  assert.ok(nativeCalls.every(call => !call.wantDigest), "VeloDrop does not send aria2's Want-Digest header.");
+  assert.ok(nativeCalls.every(call => !/aria2/i.test(call.userAgent ?? "")), "VeloDrop sends the browser user agent.");
+  assert.ok(nativeCalls.some(call => call.referer === base + "/"), "VeloDrop sends the page origin as Referer.");
   console.log(`VeloDrop took over, aria2 used ${peakParallelRequests} concurrent requests, and the final SHA-256 matched.`);
 
   await start("fallback.zip");

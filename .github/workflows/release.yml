@@ -91,6 +91,9 @@ jobs:
           fi
           Scripts/package.sh .dist
 
+      - name: Verify engine TLS
+        run: bash Scripts/engine-tls-check.sh .dist/VeloDrop.app
+
       - name: Verify terminal command
         run: node Scripts/cli-smoke.mjs .dist/VeloDrop.app
 

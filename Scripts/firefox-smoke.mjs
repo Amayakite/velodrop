@@ -48,7 +48,8 @@ const fixture = createServer((req, res) => {
     res.writeHead(404).end();
     return;
   }
-  const native = Boolean(req.headers["want-digest"]);
+  // Firefox always sends Accept-Encoding; VeloDrop's engine does not.
+  const native = !req.headers["accept-encoding"];
   const withCookie = req.headers.cookie?.includes("vd_fixture=allowed") ?? false;
   events.push({ filename, native, withCookie, range: req.headers.range, at: Date.now() });
   if (filename === "signed.zip" && native) {

@@ -15,7 +15,7 @@
     "message": "这个扩展只负责把浏览器的下载交给 VeloDrop。所有设置都在 VeloDrop 应用中。"
   },
   "bridgeHint": {
-    "message": "在 VeloDrop 设置里调整接管开关、最小文件大小和保留在浏览器下载的网站。"
+    "message": "在 VeloDrop 设置中调整接管开关、大小、文件类型和网站规则。这里的改动也会保存到设置中。"
   },
   "openVeloDrop": {
     "message": "打开 VeloDrop 设置"
@@ -32,16 +32,55 @@
   "minimumShort": {
     "message": "最小 $SIZE$ MiB",
     "placeholders": {
-      "size": { "content": "$1" }
+      "size": {
+        "content": "$1"
+      }
     }
   },
   "excludedShort": {
     "message": "排除 $COUNT$ 个网站",
     "placeholders": {
-      "count": { "content": "$1" }
+      "count": {
+        "content": "$1"
+      }
     }
   },
   "excludedNone": {
     "message": "没有排除网站"
+  },
+  "takeoverPausedUntil": {
+    "message": "已暂停至 $TIME$",
+    "placeholders": {
+      "time": {
+        "content": "$1"
+      }
+    }
+  },
+  "pauseTakeover": {
+    "message": "暂停接管 30 分钟"
+  },
+  "resumeTakeover": {
+    "message": "恢复接管"
+  },
+  "siteInBrowser": {
+    "message": "使用浏览器下载"
+  },
+  "siteAlwaysVeloDrop": {
+    "message": "总是用 VeloDrop"
+  },
+  "siteFollowsRules": {
+    "message": "按规则接管"
+  },
+  "siteKeepInBrowser": {
+    "message": "此网站改用浏览器下载"
+  },
+  "siteResume": {
+    "message": "恢复在此网站接管"
+  },
+  "menuDownloadLink": {
+    "message": "用 VeloDrop 下载链接"
+  },
+  "menuBrowserDownload": {
+    "message": "用浏览器下载链接（不接管）"
   }
 }

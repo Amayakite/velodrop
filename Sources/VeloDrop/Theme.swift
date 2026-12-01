@@ -63,6 +63,19 @@ extension TransferState {
         }
     }
 
+    var shortStatusText: String {
+        switch self {
+        case .downloading: String(localized: "Downloading")
+        case .queued: String(localized: "Queued")
+        case .awaitingConfirmation: String(localized: "Confirm")
+        case .paused: String(localized: "Paused")
+        case .completed: String(localized: "Completed")
+        case .failed: String(localized: "Failed")
+        case .canceled: String(localized: "Canceled")
+        case .handedToBrowser: String(localized: "In Browser")
+        }
+    }
+
     var shortStatusKey: LocalizedStringKey {
         switch self {
         case .downloading: "Downloading"
@@ -338,6 +351,9 @@ struct VDIconButton: View {
 
 struct SpeedSparkline: View {
     let samples: [Double]
+    var width: CGFloat? = 74
+    var height: CGFloat = 18
+    var lineWidth: CGFloat = 1.4
 
     var body: some View {
         Canvas { context, size in
@@ -364,9 +380,9 @@ struct SpeedSparkline: View {
                 endPoint: CGPoint(x: 0, y: size.height)
             ))
             context.stroke(line, with: .color(VD.accent.opacity(0.9)),
-                           style: StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round))
+                           style: StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round))
         }
-        .frame(width: 74, height: 18)
+        .frame(width: width, height: height)
         .accessibilityHidden(true)
     }
 }

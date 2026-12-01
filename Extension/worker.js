@@ -1,11 +1,18 @@
 import { api, isGecko } from "./api.js";
-import { normalizedHost, observeBrowserRequests, observeResponses, requestContext, responseInfo } from "./network.js";
+import {
+  browserProxy, normalizedHost, observeBrowserRequests, observeResponses, policyReferrer, requestContext, responseInfo,
+} from "./network.js";
 
 const host = "com.amayakite.velodrop";
 const alarm = "velodrop-watch";
 const prefix = "transfer:";
 const starting = new Set();
-const defaults = { enabled: true, minimumMiB: 2, excludedHosts: "", reuseSessionHeaders: false };
+const defaults = {
+  enabled: true, minimumMiB: 2, excludedHosts: "", reuseSessionHeaders: false,
+  siteRules: [], skipExtensions: [], alwaysExtensions: [], takeUnknownSize: false, pausedUntil: null,
+};
+const menuLink = "velodrop-download-link";
+const menuBrowser = "velodrop-browser-download";
 let pulse;
 let sweeping = false;
 let cachedRules = null;
@@ -86,6 +93,28 @@ function isBrowserTest(item, rules) {
     (!item.finalUrl || item.finalUrl === rules.testURL));
 }
 
+function matchesHost(host, rule) {
+  return Boolean(host && rule) && (host === rule || host.endsWith("." + rule));
+}
+
+function siteMode(hosts, rules) {
+  const listed = (rules.excludedHosts ?? "").split(/[\s,;]+/).map(normalizedHost).filter(Boolean);
+  if (listed.some(rule => hosts.some(host => matchesHost(host, rule)))) return "browser";
+  const matching = (rules.siteRules ?? []).filter(rule => hosts.some(host => matchesHost(host, rule.host)));
+  // A rule that keeps a site in the browser wins over one that sends it to VeloDrop.
+  if (matching.some(rule => rule.mode === "browser")) return "browser";
+  return matching.some(rule => rule.mode === "velodrop") ? "velodrop" : null;
+}
+
+function fileExtension(name) {
+  const match = /\.([a-z0-9_-]{1,16})$/i.exec(name.split(/[\\/]/).pop() ?? "");
+  return match ? match[1].toLowerCase() : "";
+}
+
+function takeoverPaused(rules) {
+  return Number.isFinite(rules.pausedUntil) && rules.pausedUntil > Date.now();
+}
+
 function eligible(item, rules) {
   if (item.paused || item.state !== "in_progress" ||
       (item.danger !== undefined && item.danger !== "safe") ||
@@ -94,12 +123,17 @@ function eligible(item, rules) {
   const url = safeURL(item.finalUrl || item.url);
   if (!url || !safeURL(item.url)) return null;
   if (isBrowserTest(item, rules)) return url;
-  if (!rules.enabled) return null;
-  const size = item.totalBytes > 0 ? item.totalBytes : item.fileSize;
-  if (rules.minimumMiB > 0 && !(size >= rules.minimumMiB * 1024 * 1024)) return null;
-  const blocked = rules.excludedHosts.split(/[\s,;]+/).map(normalizedHost).filter(Boolean);
+  if (!rules.enabled || takeoverPaused(rules)) return null;
   const hosts = [url.hostname, normalizedHost(item.url), normalizedHost(item.referrer ?? "")];
-  if (blocked.some(domain => hosts.some(host => host === domain || host.endsWith("." + domain)))) return null;
+  const mode = siteMode(hosts, rules);
+  if (mode === "browser") return null;
+  const extension = fileExtension(item.filename);
+  if (extension && (rules.skipExtensions ?? []).includes(extension)) return null;
+  // Sites and file types the user always sends to VeloDrop skip the size rule.
+  if (mode === "velodrop" || (extension && (rules.alwaysExtensions ?? []).includes(extension))) return url;
+  const size = item.totalBytes > 0 ? item.totalBytes : item.fileSize;
+  if (!(size > 0)) return rules.minimumMiB > 0 && !rules.takeUnknownSize ? null : url;
+  if (rules.minimumMiB > 0 && size < rules.minimumMiB * 1024 * 1024) return null;
   return url;
 }
 
@@ -130,7 +164,12 @@ function exchange(port, message, timeout = 850) {
 
 function replayable(item, context) {
   const source = safeURL(item.url);
-  return source && !source.search && !context.headers.authorization &&
+  // The fast path cancels the browser download and can only start it again
+  // without a Referer. Keep the browser's own download paused instead when the
+  // file comes from another site than the page, where hotlink checks are common.
+  const page = safeURL(item.referrer ?? "");
+  const sameSite = !page || page.origin === source?.origin;
+  return source && !source.search && !context.headers.authorization && sameSite &&
     (context.method === "GET" || /\.[a-z0-9]{1,8}$/i.test(source.pathname));
 }
 
@@ -255,7 +294,7 @@ async function settleFast(job, item, state, returned) {
 
   if (!job.returningAt) {
     job.returningAt = Date.now();
-    await api.storage.local.set({ [prefix + job.browserId]: job });
+    await api.storage.local.set({ [jobKey(job)]: job });
   }
   const attempts = await api.downloads.search({ url: job.source, startedAfter: new Date(job.returningAt).toISOString() });
   if (!attempts.some(attempt => attempt.byExtensionId === api.runtime.id)) {
@@ -268,7 +307,7 @@ async function release(handoff, outcome) {
   if (outcome === "resume" || outcome === "abandon") {
     await native({ action: "abandon", id: handoff.id }).catch(() => {});
   }
-  let [item] = await api.downloads.search({ id: handoff.browserId });
+  let [item] = handoff.browserId == null ? [] : await api.downloads.search({ id: handoff.browserId });
   if (heldByExtension(item)) {
     if (outcome === "resume") await api.downloads.resume(handoff.browserId);
     if (outcome === "cancel") {
@@ -279,8 +318,13 @@ async function release(handoff, outcome) {
   if (outcome === "cancel" && item?.state === "interrupted" && item.error === "USER_CANCELED") {
     await api.downloads.erase({ id: handoff.browserId });
   }
-  await api.storage.local.remove(prefix + handoff.browserId);
+  await api.storage.local.remove(jobKey(handoff));
   await native({ action: "acknowledge", id: handoff.id }).catch(() => {});
+}
+
+function jobKey(job) {
+  // Links sent from the context menu have no browser download to key on.
+  return prefix + (job.browserId == null ? "menu:" + job.id : job.browserId);
 }
 
 async function ensureAlarm() {
@@ -311,9 +355,9 @@ async function sweep() {
     const returned = await native({ action: "status", ids: jobs.map(job => job.id) })
       .catch(() => ({ ok: false }));
     for (const job of jobs) {
-      if (starting.has(job.browserId)) continue;
+      if (job.browserId != null && starting.has(job.browserId)) continue;
       try {
-        const [item] = await api.downloads.search({ id: job.browserId });
+        const [item] = job.browserId == null ? [] : await api.downloads.search({ id: job.browserId });
         const state = returned.jobs?.[job.id];
         if (job.fast) {
           await settleFast(job, item, state, returned);
@@ -375,7 +419,12 @@ function waitForDownload(id, rules) {
     // Header capture and onCreated are separate events. A header can arrive
     // without triggering downloads.onChanged, so allow a short retry window.
     const retry = setInterval(() => void check(), 90);
-    const deadline = setTimeout(() => finish(null), 1600);
+    // When the size never arrives, unknown-size downloads may still go to VeloDrop.
+    const deadline = setTimeout(async () => {
+      if (finished || !(rules.takeUnknownSize || rules.minimumMiB === 0)) return finish(null);
+      const [download] = await api.downloads.search({ id }).catch(() => []);
+      finish(download?.state === "in_progress" && download.filename ? enrichDownload(download) : null);
+    }, 1600);
     api.downloads.onChanged.addListener(changed);
     api.downloads.onErased.addListener(erased);
     void check();
@@ -437,6 +486,7 @@ api.alarms.onAlarm.addListener(event => {
   if (event.name === alarm) void sweep();
 });
 api.runtime.onStartup.addListener(() => {
+  void createMenus().catch(() => {});
   void currentRules(true);
   void sweep();
 });
@@ -446,12 +496,82 @@ api.runtime.onInstalled.addListener(details => {
     // now; drop the leftover keys so they cannot be mistaken for live state.
     void api.storage.local.remove(["enabled", "minimumMiB", "excludedHosts"]);
   }
+  void createMenus().catch(() => {});
   void currentRules(true);
   void sweep();
 });
+async function sendLinkToVeloDrop(link, page) {
+  const url = safeURL(link);
+  if (!url) return;
+  const proxy = await browserProxy(url).catch(() => null);
+  const fallback = () => api.downloads.download({ url: url.href, saveAs: false }).catch(() => {});
+  // PAC, SOCKS, and other routes VeloDrop cannot follow stay in the browser.
+  if (!proxy) return fallback();
+  const headers = { "user-agent": navigator.userAgent };
+  const referer = page ? policyReferrer(page, url) : undefined;
+  if (referer) headers.referer = referer;
+  const last = url.pathname.split("/").filter(Boolean).pop();
+  let name = "download";
+  try { name = decodeURIComponent(last ?? "") || url.hostname; } catch { name = last || url.hostname; }
+  const job = { id: crypto.randomUUID(), browserId: null, started: Date.now(), fast: true, source: url.href };
+  try {
+    await api.storage.local.set({ [jobKey(job)]: job });
+    await ensureAlarm();
+    const reply = await native({
+      action: "submit", id: job.id, url: url.href, source: url.href,
+      referrer: safeURL(page ?? "")?.href, headers, proxy, name, size: null,
+    });
+    if (!reply?.ok) {
+      await api.storage.local.remove(jobKey(job));
+      await fallback();
+    }
+  } catch {
+    await api.storage.local.remove(jobKey(job)).catch(() => {});
+    await fallback();
+  } finally {
+    schedule();
+  }
+}
+
+async function createMenus() {
+  if (!api.contextMenus) return;
+  await api.contextMenus.removeAll();
+  const contexts = ["link"];
+  const targetUrlPatterns = ["http://*/*", "https://*/*"];
+  api.contextMenus.create({ id: menuLink, title: api.i18n.getMessage("menuDownloadLink"), contexts, targetUrlPatterns });
+  api.contextMenus.create({ id: menuBrowser, title: api.i18n.getMessage("menuBrowserDownload"), contexts, targetUrlPatterns });
+}
+
+api.contextMenus?.onClicked.addListener((info, tab) => {
+  if (info.menuItemId === menuLink) {
+    void sendLinkToVeloDrop(info.linkUrl, info.pageUrl ?? tab?.url);
+  } else if (info.menuItemId === menuBrowser && safeURL(info.linkUrl ?? "")) {
+    // Downloads started by this extension are never taken over.
+    void api.downloads.download({ url: info.linkUrl, saveAs: false }).catch(() => {});
+  }
+});
+
 api.runtime.onMessage.addListener((message, _, reply) => {
   if (message.action === "open") {
     native({ action: "open" }).then(reply, () => reply({ ok: false }));
+    return true;
+  }
+  if (message.action === "siteRule" || message.action === "pauseTakeover") {
+    const request = message.action === "siteRule"
+      ? { action: "siteRule", host: normalizedHost(message.host ?? ""), mode: message.mode }
+      : { action: "pauseTakeover", minutes: Number(message.minutes) || 0 };
+    native(request)
+      .then(async result => {
+        // The app applies the change; wait briefly so the popup shows the new rules.
+        for (let attempt = 0; attempt < 8 && result?.ok; attempt++) {
+          await new Promise(resolve => setTimeout(resolve, 150));
+          const rules = await currentRules(true);
+          if (message.action === "pauseTakeover"
+            ? takeoverPaused(rules) === (Number(message.minutes) > 0)
+            : (siteMode([normalizedHost(message.host ?? "")], rules) ?? "default") === (message.mode ?? "default")) break;
+        }
+        reply({ ok: Boolean(result?.ok), rules: cachedRules });
+      }, () => reply({ ok: false }));
     return true;
   }
   if (message.action !== "ping") return false;

@@ -19,7 +19,9 @@
     "storage",
     "alarms",
     "webRequest",
-    "proxy"
+    "proxy",
+    "contextMenus",
+    "activeTab"
   ],
   "background": {
     "scripts": ["worker.js"],

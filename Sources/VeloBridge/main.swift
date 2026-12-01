@@ -16,6 +16,9 @@ private struct Request: Codable {
     var headers: [String: String]?
     var proxy: BrowserProxy?
     var extensionVersion: String?
+    var host: String?
+    var mode: String?
+    var minutes: Int?
 }
 
 private struct Reply: Encodable {
@@ -110,6 +113,22 @@ private func handle(_ data: Data, bundle: URL, browser: BrowserID?) throws -> Re
         do { try launch(bundle, background: false) }
         catch { return Reply(ok: false) }
         return Reply(ok: true)
+
+    case "siteRule", "pauseTakeover":
+        // The popup asks; the app owns the rules and applies the change.
+        let command: SiteCommand
+        if request.action == "pauseTakeover" {
+            command = .pause(minutes: request.minutes ?? 0)
+        } else {
+            guard let host = request.host.flatMap(SiteKey.host(from:)) else { return Reply(ok: false) }
+            let mode = request.mode.flatMap(SiteMode.init(rawValue:))
+            guard mode != nil || request.mode == "default" else { return Reply(ok: false) }
+            command = .site(host, mode: mode)
+        }
+        try workspace.submit(command)
+        do { try launch(bundle) }
+        catch { return Reply(ok: false) }
+        return Reply(ok: true, appRunning: workspace.appIsRunning)
 
     case "acknowledge":
         guard let id = request.id else { return Reply(ok: false) }

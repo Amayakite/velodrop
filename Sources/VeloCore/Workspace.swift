@@ -209,6 +209,36 @@ public struct Workspace: Sendable {
         inbox.appendingPathComponent("terminal-\(id.uuidString).json")
     }
 
+    public var siteMemoryFile: URL { root.appendingPathComponent("site-memory.json") }
+    public var trustStoreFile: URL { root.appendingPathComponent("engine-ca.pem") }
+
+    /// Queues a rule change from the extension popup for the app to apply.
+    public func submit(_ command: SiteCommand) throws {
+        let pending = inbox.appendingPathComponent(".\(UUID().uuidString).tmp")
+        defer { try? FileManager.default.removeItem(at: pending) }
+        try JSONEncoder().encode(command).write(to: pending, options: .withoutOverwriting)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: pending.path)
+        try FileManager.default.moveItem(at: pending, to: siteCommandURL(command.id))
+    }
+
+    public func siteCommands() -> [(URL, SiteCommand)] {
+        files(in: inbox).compactMap { file -> (URL, SiteCommand, Date)? in
+            guard file.lastPathComponent.hasPrefix("rule-"),
+                  let data = try? Data(contentsOf: file),
+                  let command = try? JSONDecoder().decode(SiteCommand.self, from: data),
+                  file.lastPathComponent == siteCommandURL(command.id).lastPathComponent else { return nil }
+            let date = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?
+                .contentModificationDate ?? .distantPast
+            return (file, command, date)
+        }
+        .sorted { $0.2 < $1.2 }
+        .map { ($0.0, $0.1) }
+    }
+
+    private func siteCommandURL(_ id: UUID) -> URL {
+        inbox.appendingPathComponent("rule-\(id.uuidString).json")
+    }
+
     public func all() -> [Transfer] {
         files(in: records).compactMap(readFile).sorted { $0.createdAt > $1.createdAt }
     }

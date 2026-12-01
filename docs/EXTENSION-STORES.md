@@ -41,8 +41,10 @@ VeloDrop 在本机处理下载信息，开发者不会收到你的下载记录�
 | `nativeMessaging` | Send a selected download to the user's separately installed local VeloDrop helper. |
 | `storage` | Track incomplete handoffs and the companion version locally so the worker can recover a handoff after a restart. |
 | `alarms` | Check outstanding handoffs and stop checking when no jobs are left. |
-| `webRequest` and HTTP(S) host access | Match recent request details to a download when the user enables browser session header reuse in VeloDrop. Downloads can come from any HTTP(S) host. |
+| `webRequest` and HTTP(S) host access | Match recent request details, such as the user agent, language, referrer, and fetch metadata, to a download so the companion's request matches the browser's. Cookies and authorization headers are included only when the user enables browser session header reuse in VeloDrop. Downloads can come from any HTTP(S) host. |
 | `proxy` | Read the browser proxy mode to use the correct download route or leave the task in the browser. |
+| `contextMenus` | Add "Download Link with VeloDrop" and "Download Link with the Browser" to the link context menu. |
+| `activeTab` | Show the current site's takeover rule in the popup when the user opens it, so the user can keep that site in the browser. |
 
 The extension uses packaged code. It handles download URLs and referring pages locally. It uses cookies and authorization headers for matching downloads when the user enables that setting. Disclose that use of authentication information and browsing information even though the developer does not receive it. [Chrome user data disclosures](https://developer.chrome.com/docs/webstore/program-policies/user-data-faq) · [Edge submission instructions](https://learn.microsoft.com/en-us/microsoft-edge/extensions/publish/publish-extension)
 

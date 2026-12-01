@@ -43,19 +43,83 @@ final class DownloadModel {
     var browserMinimumMiB: Double {
         didSet { persistBrowserRules() }
     }
-    var browserExcludedHosts: String {
-        didSet { persistBrowserRules() }
-    }
     var browserReuseSessionHeaders: Bool {
         didSet { persistBrowserRules() }
     }
+    /// Per-site takeover rules, replacing the plain-text exclusion list of 0.9.
+    var siteRules: [SiteRule] {
+        didSet {
+            if let data = try? JSONEncoder().encode(siteRules) {
+                UserDefaults.standard.set(data, forKey: "siteRules")
+            }
+            persistBrowserRules()
+        }
+    }
+    /// File extensions that always stay in the browser, as typed in Settings.
+    var skipFileTypes: String {
+        didSet {
+            UserDefaults.standard.set(skipFileTypes, forKey: "skipFileTypes")
+            persistBrowserRules()
+        }
+    }
+    /// File extensions offered to VeloDrop whatever their size.
+    var alwaysFileTypes: String {
+        didSet {
+            UserDefaults.standard.set(alwaysFileTypes, forKey: "alwaysFileTypes")
+            persistBrowserRules()
+        }
+    }
+    var takeUnknownSize: Bool {
+        didSet {
+            UserDefaults.standard.set(takeUnknownSize, forKey: "takeUnknownSize")
+            persistBrowserRules()
+        }
+    }
+    private(set) var takeoverPausedUntil: Date? {
+        didSet {
+            UserDefaults.standard.set(takeoverPausedUntil, forKey: "takeoverPausedUntil")
+            persistBrowserRules()
+        }
+    }
+    var learnSitePreferences: Bool {
+        didSet { UserDefaults.standard.set(learnSitePreferences, forKey: "learnSitePreferences") }
+    }
+    var notifyWhenFinished: Bool {
+        didSet {
+            UserDefaults.standard.set(notifyWhenFinished, forKey: "notifyWhenFinished")
+            if notifyWhenFinished { Notifier.shared.requestAuthorization() }
+        }
+    }
+    var preventSleep: Bool {
+        didSet {
+            UserDefaults.standard.set(preventSleep, forKey: "preventSleepWhileDownloading")
+            holdWake(transfers.contains { $0.state.running })
+        }
+    }
 
     var browserRules: BrowserRules {
-        BrowserRules(enabled: browserTakeoverEnabled,
-                     minimumMiB: Self.clampedMinimum(browserMinimumMiB),
-                     excludedHosts: browserExcludedHosts,
-                     reuseSessionHeaders: browserReuseSessionHeaders)
+        let paused = takeoverPausedUntil.flatMap { $0 > Date() ? $0.timeIntervalSince1970 * 1000 : nil }
+        return BrowserRules(enabled: browserTakeoverEnabled,
+                            minimumMiB: Self.clampedMinimum(browserMinimumMiB),
+                            excludedHosts: siteRules.filter { $0.mode == .browser }.map(\.host).joined(separator: "\n"),
+                            reuseSessionHeaders: browserReuseSessionHeaders,
+                            siteRules: siteRules,
+                            skipExtensions: FileTypeList.parse(skipFileTypes),
+                            alwaysExtensions: FileTypeList.parse(alwaysFileTypes),
+                            takeUnknownSize: takeUnknownSize,
+                            pausedUntil: paused)
     }
+
+    var isTakeoverPaused: Bool { (takeoverPausedUntil ?? .distantPast) > Date() }
+
+    /// A site the user keeps sending back to the browser, or where VeloDrop keeps
+    /// failing. The app asks whether to leave that site in the browser.
+    private(set) var siteSuggestion: SiteMemory.Suggestion?
+    private(set) var siteMemory = SiteMemory()
+    /// Completed pieces of active downloads, for the progress window's piece map.
+    private(set) var pieceMaps: [UUID: PieceMap] = [:]
+    /// Recent speed samples of active downloads, oldest first.
+    private(set) var speedHistory: [UUID: [Double]] = [:]
 
     private static func clampedMinimum(_ value: Double) -> Double {
         value.isFinite ? min(max(value, 0), 10_240) : 2
@@ -87,6 +151,9 @@ final class DownloadModel {
     @ObservationIgnored private var lockDescriptor: Int32 = -1
     @ObservationIgnored private var shuttingDown = false
     @ObservationIgnored private var lastHeartbeat = Date.distantPast
+    @ObservationIgnored private var inspected = Set<UUID>()
+    @ObservationIgnored private var singleConnectionRetries = Set<UUID>()
+    @ObservationIgnored private var wakeActivity: NSObjectProtocol?
 
     init(workspace: Workspace = .standard()) {
         self.workspace = workspace
@@ -96,7 +163,8 @@ final class DownloadModel {
         defaultFolder = ProcessInfo.processInfo.environment["VELODROP_DESTINATION"] ?? UserDefaults.standard.string(forKey: "defaultFolder") ?? workspace.destination.path
         let executable = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/aria2c")
         let override = ProcessInfo.processInfo.environment["VELODROP_ENGINE"].map { URL(fileURLWithPath: $0) }
-        self.engine = AriaEngine(executable: override ?? executable, workingDirectory: workspace.root)
+        self.engine = AriaEngine(executable: override ?? executable, workingDirectory: workspace.root,
+                                 trustStore: workspace.trustStoreFile)
         self.maxConnections = (1...16).contains(UserDefaults.standard.integer(forKey: "maxConnections"))
             ? UserDefaults.standard.integer(forKey: "maxConnections") : 8
         confirmBrowserDownloads = UserDefaults.standard.object(forKey: "confirmBrowserDownloads") == nil
@@ -112,10 +180,25 @@ final class DownloadModel {
             ?? legacyRules?.enabled ?? true
         browserMinimumMiB = Self.clampedMinimum(defaults.object(forKey: "browserMinimumMiB") as? Double
             ?? legacyRules?.minimumMiB ?? 2)
-        browserExcludedHosts = defaults.string(forKey: "browserExcludedHosts")
-            ?? legacyRules?.excludedHosts ?? ""
         browserReuseSessionHeaders = defaults.object(forKey: "browserReuseSessionHeaders") as? Bool
             ?? legacyRules?.reuseSessionHeaders ?? false
+        // 0.10 turns the plain-text exclusion list into site rules.
+        if let data = defaults.data(forKey: "siteRules"),
+           let rules = try? JSONDecoder().decode([SiteRule].self, from: data) {
+            siteRules = rules
+        } else {
+            let legacy = defaults.string(forKey: "browserExcludedHosts") ?? legacyRules?.excludedHosts ?? ""
+            let migrated = BrowserRules.legacyHosts(legacy).map { SiteRule(host: $0, mode: .browser) }
+            siteRules = migrated
+            if let data = try? JSONEncoder().encode(migrated) { defaults.set(data, forKey: "siteRules") }
+        }
+        skipFileTypes = defaults.string(forKey: "skipFileTypes") ?? ""
+        alwaysFileTypes = defaults.string(forKey: "alwaysFileTypes") ?? ""
+        takeUnknownSize = defaults.object(forKey: "takeUnknownSize") as? Bool ?? false
+        takeoverPausedUntil = (defaults.object(forKey: "takeoverPausedUntil") as? Date).flatMap { $0 > Date() ? $0 : nil }
+        learnSitePreferences = defaults.object(forKey: "learnSitePreferences") as? Bool ?? true
+        notifyWhenFinished = defaults.object(forKey: "notifyWhenFinished") as? Bool ?? true
+        preventSleep = defaults.object(forKey: "preventSleepWhileDownloading") as? Bool ?? true
 
         do {
             try workspace.prepare()
@@ -128,6 +211,7 @@ final class DownloadModel {
                 return
             }
             workspace.expireOldOutcomes()
+            siteMemory = SiteMemory.load(from: workspace.siteMemoryFile)
             persistBrowserRules()
             transfers = workspace.all()
             for var transfer in transfers where transfer.browserTestID != nil {
@@ -140,7 +224,7 @@ final class DownloadModel {
             }
             for var transfer in transfers where transfer.state.running || transfer.state == .paused {
                 if let output = workspace.recoveredOutput(transfer) {
-                    finish(transfer, at: output)
+                    finish(transfer, at: output, announce: false)
                     continue
                 }
                 guard transfer.state.running else { continue }
@@ -165,6 +249,129 @@ final class DownloadModel {
             try data.write(to: workspace.root.appendingPathComponent("browser-rules.json"), options: .atomic)
         } catch {
             notice = String(localized: "Couldn’t save the browser rules. \(error.localizedDescription)")
+        }
+    }
+
+    // MARK: - Site rules
+
+    func setSiteRule(host input: String, mode: SiteMode, source: RuleSource = .manual) {
+        guard let host = SiteKey.host(from: input) else { return }
+        let rule = SiteRule(host: host, mode: mode, source: source)
+        if let index = siteRules.firstIndex(where: { $0.host == host }) {
+            siteRules[index] = rule
+        } else {
+            siteRules.append(rule)
+            siteRules.sort { $0.host < $1.host }
+        }
+    }
+
+    func removeSiteRule(_ host: String) {
+        siteRules.removeAll { $0.host == host }
+    }
+
+    /// Pauses takeover in every connected browser; 0 minutes resumes it.
+    func pauseTakeover(minutes: Int) {
+        takeoverPausedUntil = minutes > 0 ? Date().addingTimeInterval(TimeInterval(minutes * 60)) : nil
+    }
+
+    enum SiteSuggestionAnswer { case keepInBrowser, askLater, keepUsingVeloDrop }
+
+    func answerSiteSuggestion(_ answer: SiteSuggestionAnswer) {
+        guard let suggestion = siteSuggestion else { return }
+        switch answer {
+        case .keepInBrowser:
+            setSiteRule(host: suggestion.site, mode: .browser,
+                        source: suggestion.reason == .declines ? .declines : .failures)
+            siteMemory.resetCounts(site: suggestion.site)
+        case .askLater:
+            siteMemory.quiet(site: suggestion.site, until: Date().addingTimeInterval(30 * 24 * 60 * 60))
+        case .keepUsingVeloDrop:
+            siteMemory.resetCounts(site: suggestion.site)
+        }
+        saveSiteMemory()
+        siteSuggestion = nil
+    }
+
+    func clearLearnedConnectionLimits() {
+        siteMemory.clearConnectionLimits()
+        saveSiteMemory()
+    }
+
+    private func applySiteCommands() {
+        for (file, command) in workspace.siteCommands() {
+            switch command.kind {
+            case .site:
+                guard let host = command.host else { break }
+                if let mode = command.mode {
+                    // A rule from the popup covers the whole site, not just this subdomain.
+                    setSiteRule(host: SiteKey.site(for: host), mode: mode)
+                } else {
+                    siteRules.removeAll { SiteKey.matches(host: host, rule: $0.host) }
+                }
+            case .pause:
+                pauseTakeover(minutes: command.minutes ?? 0)
+            }
+            try? FileManager.default.removeItem(at: file)
+        }
+    }
+
+    /// The site the user sees for a browser download: its page, or the file's host.
+    /// Local servers return nil because they are never learned.
+    private func pageSite(_ item: Transfer) -> String? {
+        guard let host = (item.referringPage ?? item.sourceURL)?.host, !SiteKey.isLoopback(host) else { return nil }
+        return SiteKey.site(for: host)
+    }
+
+    /// The server a download comes from, for per-server connection limits.
+    private func serverSite(_ item: Transfer) -> String? {
+        guard let host = (item.url ?? item.sourceURL)?.host, !SiteKey.isLoopback(host) else { return nil }
+        return SiteKey.site(for: host)
+    }
+
+    private func hasSiteRule(_ site: String) -> Bool {
+        siteRules.contains { SiteKey.matches(host: site, rule: $0.host) }
+    }
+
+    private func learnDecline(_ item: Transfer) {
+        guard learnSitePreferences, item.fromBrowser, item.browserTestID == nil,
+              let site = pageSite(item), !hasSiteRule(site) else { return }
+        let suggestion = siteMemory.recordDecline(site: site)
+        saveSiteMemory()
+        if siteSuggestion == nil, let suggestion { siteSuggestion = suggestion }
+    }
+
+    private func learnFailure(_ item: Transfer) {
+        guard learnSitePreferences, item.fromBrowser, item.browserTestID == nil,
+              let site = pageSite(item), !hasSiteRule(site) else { return }
+        let suggestion = siteMemory.recordFailure(site: site)
+        saveSiteMemory()
+        if siteSuggestion == nil, let suggestion { siteSuggestion = suggestion }
+    }
+
+    private func saveSiteMemory() {
+        try? siteMemory.save(to: workspace.siteMemoryFile)
+    }
+
+    /// Connections for a download: the requested count, capped by what the
+    /// server tolerated before.
+    func effectiveConnections(_ item: Transfer) -> Int {
+        let requested = item.connectionLimit ?? maxConnections
+        guard let site = serverSite(item), let limit = siteMemory.connectionLimit(site: site) else { return requested }
+        return max(1, min(requested, limit))
+    }
+
+    // MARK: - System integration
+
+    /// Keeps the Mac from idle sleep and App Nap while downloads run.
+    private func holdWake(_ busy: Bool) {
+        if busy && preventSleep {
+            guard wakeActivity == nil else { return }
+            wakeActivity = ProcessInfo.processInfo.beginActivity(
+                options: [.userInitiated, .idleSystemSleepDisabled],
+                reason: String(localized: "Downloading files"))
+        } else if let activity = wakeActivity {
+            ProcessInfo.processInfo.endActivity(activity)
+            wakeActivity = nil
         }
     }
 
@@ -223,6 +430,15 @@ final class DownloadModel {
     var activeCount: Int { userTransfers.filter { $0.state.running }.count }
     var rate: Int64 { userTransfers.reduce(0) { $0 + $1.speed } }
 
+    /// Combined progress of running downloads with a known size, for the menu bar and Dock.
+    var overallProgress: Double? {
+        let running = userTransfers.filter { $0.state.running && $0.total > 0 }
+        guard !running.isEmpty else { return nil }
+        let total = running.reduce(Int64(0)) { $0 + $1.total }
+        let received = running.reduce(Int64(0)) { $0 + min($1.received, $1.total) }
+        return min(max(Double(received) / Double(total), 0), 1)
+    }
+
     func add(_ text: String) throws {
         guard lockDescriptor >= 0, let url = URL(string: text.trimmingCharacters(in: .whitespacesAndNewlines)),
               Transfer.supports(url) else { throw TransferError.invalidURL }
@@ -257,7 +473,9 @@ final class DownloadModel {
     func useBrowser(_ transfer: Transfer) {
         let message = transfer.sourceBrowser.map { String(localized: "Sent back to \($0.name).") }
             ?? String(localized: "Sent back to the browser.")
+        let declined = transfers.first { $0.id == transfer.id }?.state == .awaitingConfirmation
         guard change(transfer.id, to: .handedToBrowser, message: message) else { return }
+        if declined { learnDecline(transfer) }
         if confirmation?.id == transfer.id {
             confirmation = nil
             confirmNextIfNeeded()
@@ -308,6 +526,10 @@ final class DownloadModel {
         UserDefaults.standard.set(Array(recent.prefix(5)), forKey: "recentFolders")
         item.state = later ? .paused : .queued
         guard save(item) else { return }
+        if let site = pageSite(item), siteMemory.sites[site] != nil {
+            siteMemory.recordAcceptance(site: site)
+            saveSiteMemory()
+        }
         if confirmation?.id == item.id { confirmation = nil }
         if !later { onProgress?(item.id) }
         confirmNextIfNeeded()
@@ -407,6 +629,7 @@ final class DownloadModel {
         browserTestTimeout?.cancel()
         if let testingBrowser { try? workspace.setBrowserTest(testingBrowser, test: nil) }
         engine.stop()
+        holdWake(false)
     }
 
     @discardableResult
@@ -421,7 +644,13 @@ final class DownloadModel {
         item.speed = 0
         item.connections = 0
         item.finishedAt = state.terminal ? Date() : nil
-        if state.terminal { browserHeaders.removeValue(forKey: id) }
+        if state.terminal {
+            browserHeaders.removeValue(forKey: id)
+            pieceMaps.removeValue(forKey: id)
+            speedHistory.removeValue(forKey: id)
+            inspected.remove(id)
+            singleConnectionRetries.remove(id)
+        }
         if state == .canceled || state == .handedToBrowser || (state == .failed && item.fromBrowser) { item.url = nil }
         guard save(item) else { return false }
         startLoop()
@@ -448,6 +677,7 @@ final class DownloadModel {
     }
 
     private func drainInbox() {
+        applySiteCommands()
         for (path, var transfer, headers) in workspace.incoming() {
             if workspace.status(transfer.id) == nil && !workspace.wasAbandoned(transfer.id) {
                 let isTest = transfer.browserTestID != nil
@@ -520,7 +750,7 @@ final class DownloadModel {
         guard let url = item.url else { throw TransferError.invalidURL }
         item.effectiveProxy = try ProxyRouting.route(item.browserProxy, for: url)
         if item.effectiveProxy != transfer.effectiveProxy { save(item) }
-        try await engine.add(item, stage: workspace.stage(item.id), connections: item.connectionLimit ?? maxConnections, headers: headers)
+        try await engine.add(item, stage: workspace.stage(item.id), connections: effectiveConnections(item), headers: headers)
     }
 
     private func startLoop() {
@@ -528,6 +758,7 @@ final class DownloadModel {
         loop = Task { [weak self] in
             guard let self else { return }
             await self.run()
+            self.holdWake(false)
             self.loop = nil
         }
     }
@@ -561,7 +792,7 @@ final class DownloadModel {
                 try await engine.start()
                 try await engine.configureGlobal(concurrent: simultaneousDownloads, speed: bandwidthLimit)
                 for item in transfers where engine.attached.contains(item.id) && !item.state.terminal {
-                    try await engine.configure(item.id, connections: item.connectionLimit ?? maxConnections,
+                    try await engine.configure(item.id, connections: effectiveConnections(item),
                                                resume: item.state.running)
                     try await engine.setSpeed(item.id, bytesPerSecond: item.speedLimit ?? 0)
                 }
@@ -607,6 +838,7 @@ final class DownloadModel {
                 }
             }
 
+            holdWake(transfers.contains { $0.state.running })
             if Date().timeIntervalSince(lastHeartbeat) >= 5 {
                 lastHeartbeat = Date()
                 for item in transfers where !item.state.terminal && item.fromBrowser {
@@ -618,7 +850,7 @@ final class DownloadModel {
         }
     }
 
-    private func finish(_ transfer: Transfer, at file: URL) {
+    private func finish(_ transfer: Transfer, at file: URL, announce: Bool = true) {
         var completed = transfer
         completed.state = .completed
         completed.finalPath = file.path
@@ -632,7 +864,12 @@ final class DownloadModel {
         completed.finishedAt = Date()
         if UserDefaults.standard.bool(forKey: "playCompletionSound") { NSSound(named: "Glass")?.play() }
         browserHeaders.removeValue(forKey: completed.id)
+        pieceMaps.removeValue(forKey: completed.id)
+        speedHistory.removeValue(forKey: completed.id)
         save(completed)
+        if announce && notifyWhenFinished && completed.browserTestID == nil {
+            Notifier.shared.finished(completed)
+        }
         if workspace.read(transfer.id)?.state == .completed {
             try? FileManager.default.removeItem(at: workspace.stage(transfer.id))
         }
@@ -670,10 +907,18 @@ final class DownloadModel {
     private func update(_ id: UUID, with status: EngineStatus?) async {
         guard let status, var item = transfers.first(where: { $0.id == id }),
               !item.state.terminal else { return }
+        let previousConnections = item.connections
         item.received = status.received
         if status.total > 0 { item.total = status.total }
         item.speed = status.speed
         item.connections = status.peers
+        record(status, for: id)
+        if status.status == "active" || status.status == "complete",
+           let problem = unexpectedResponse(item, status: status) {
+            await engine.remove(id)
+            fail(item, message: problem)
+            return
+        }
         switch status.status {
         case "complete":
             do {
@@ -687,11 +932,15 @@ final class DownloadModel {
             } catch TransferError.fileExists {
                 change(id, to: .canceled, message: TransferError.fileExists.localizedDescription)
             } catch {
-                change(id, to: .failed, message: error.localizedDescription)
+                fail(item, message: error.localizedDescription)
             }
             await engine.forget(id)
         case "error", "removed":
-            change(id, to: .failed, message: status.explanation)
+            if status.status == "error",
+               await retryWithOneConnection(item, status: status, previousConnections: previousConnections) {
+                return
+            }
+            fail(item, message: status.explanation)
             if let testID = item.browserTestID, testID == browserTestID {
                 finishBrowserTest(error: status.explanation)
             }
@@ -708,5 +957,76 @@ final class DownloadModel {
             if let old = transfers.first(where: { $0.id == id }), item != old { save(item) }
         default: break
         }
+    }
+
+    private func record(_ status: EngineStatus, for id: UUID) {
+        if let map = status.pieces, pieceMaps[id] != map { pieceMaps[id] = map }
+        guard status.status == "active" else { return }
+        var samples = speedHistory[id] ?? []
+        samples.append(Double(status.speed))
+        if samples.count > 90 { samples.removeFirst(samples.count - 90) }
+        speedHistory[id] = samples
+    }
+
+    /// Marks a download as failed. A browser download goes back to its browser,
+    /// which the extension does when it sees the failure, so say so and learn
+    /// from it. Other failures are reported in a notification.
+    private func fail(_ item: Transfer, message: String) {
+        var text = message
+        if item.fromBrowser && item.browserTestID == nil {
+            let returned = item.sourceBrowser.map { String(localized: "Sent back to \($0.name).") }
+                ?? String(localized: "Sent back to the browser.")
+            text += " " + returned
+            learnFailure(item)
+        } else if item.browserTestID == nil && notifyWhenFinished {
+            Notifier.shared.failed(item, reason: message)
+        }
+        change(item.id, to: .failed, message: text)
+    }
+
+    /// Detects a server that answered a browser download with something other
+    /// than the file: a different size, or a login or challenge page. Stopping
+    /// early lets the browser take over before VeloDrop saves the wrong file.
+    private func unexpectedResponse(_ item: Transfer, status: EngineStatus) -> String? {
+        guard item.fromBrowser, item.browserTestID == nil else { return nil }
+        if let expected = item.expectedBytes, expected > 0, status.total > 0, status.total != expected {
+            return TransferError.unexpectedSize.localizedDescription
+        }
+        guard !inspected.contains(item.id), status.received > 0,
+              !EngineDiagnostics.expectsWebPage(name: item.name, mimeType: item.mimeType) else { return nil }
+        let payload = workspace.stage(item.id).appendingPathComponent("payload")
+        guard let handle = try? FileHandle(forReadingFrom: payload) else { return nil }
+        defer { try? handle.close() }
+        let head = (try? handle.read(upToCount: 1024)) ?? Data()
+        if head.isEmpty || EngineDiagnostics.isUnwritten(head) {
+            // The first piece is not on disk yet, or the file starts with zeros.
+            if status.received >= 1_048_576 || status.status == "complete" { inspected.insert(item.id) }
+            return nil
+        }
+        inspected.insert(item.id)
+        return EngineDiagnostics.looksLikeWebPage(head)
+            ? String(localized: "The server sent a web page instead of the file.") : nil
+    }
+
+    /// Some servers allow one connection but refuse or throttle the extra range
+    /// requests. Retry once with a single connection, resuming the partial file,
+    /// and remember the limit for that server.
+    private func retryWithOneConnection(_ item: Transfer, status: EngineStatus,
+                                        previousConnections: Int) async -> Bool {
+        guard status.mayBeConnectionLimit, item.url != nil, !singleConnectionRetries.contains(item.id),
+              effectiveConnections(item) > 1, status.received > 0 || previousConnections > 1 else { return false }
+        singleConnectionRetries.insert(item.id)
+        if let site = serverSite(item) {
+            siteMemory.limitConnections(site: site, to: 1)
+            saveSiteMemory()
+        }
+        await engine.forget(item.id)
+        var retry = item
+        retry.connectionLimit = 1
+        retry.state = .queued
+        retry.speed = 0
+        retry.connections = 0
+        save(retry)
+        return true
     }
 }

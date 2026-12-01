@@ -61,6 +61,8 @@ struct PreferencesView: View {
     @State private var includeShortCommand = false
     @State private var terminalMessage: String?
     @State private var terminalError = false
+    @State private var newSite = ""
+    @State private var newSiteMode: SiteMode = .browser
     @AppStorage("deleteFilesByDefault") private var deleteFiles = true
     @AppStorage("playCompletionSound") private var playSound = false
 
@@ -92,7 +94,7 @@ struct PreferencesView: View {
                     }
                     if let message {
                         Label(message, systemImage: error ? "exclamationmark.circle" : "checkmark.circle")
-                            .font(.system(size: 10.5))
+                            .font(.system(size: 11.5))
                             .foregroundStyle(error ? VD.orange : VD.green)
                             .padding(.horizontal, 2)
                     }
@@ -175,14 +177,14 @@ struct PreferencesView: View {
                     .font(.system(size: 9, weight: .medium))
                     .foregroundStyle(.tertiary)
                 Text(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—")
-                    .font(.system(size: 10.5, weight: .medium))
+                    .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
             }
             .padding(16)
         }
         .frame(width: 172)
-        .background(VD.sidebar)
+        .background(VisualEffectBackground(material: .sidebar))
     }
 
     private var header: some View {
@@ -190,7 +192,7 @@ struct PreferencesView: View {
             Text(section.title)
                 .font(.system(size: 21, weight: .bold))
             Text(section.subtitle)
-                .font(.system(size: 10.5))
+                .font(.system(size: 11.5))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -206,10 +208,10 @@ struct PreferencesView: View {
                         .foregroundStyle(VD.accent)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Save files to")
-                            .font(.system(size: 10.5))
+                            .font(.system(size: 11.5))
                             .foregroundStyle(.secondary)
                         Text(model.defaultFolder)
-                            .font(.system(size: 10.5, design: .monospaced))
+                            .font(.system(size: 11.5, design: .monospaced))
                             .lineLimit(2)
                             .truncationMode(.middle)
                             .textSelection(.enabled)
@@ -221,16 +223,20 @@ struct PreferencesView: View {
             }
             settingsCard("After Download", symbol: "sparkles") {
                 VStack(spacing: 0) {
+                    toggleRow("Show a notification when downloads finish", isOn: $model.notifyWhenFinished)
+                    Divider().overlay(VD.hairline).padding(.leading, 24)
                     toggleRow("Play a sound when downloads finish", isOn: $playSound)
                     Divider().overlay(VD.hairline).padding(.leading, 24)
                     toggleRow("Show window after takeover", isOn: $model.showWindowOnCapture)
+                    Divider().overlay(VD.hairline).padding(.leading, 24)
+                    toggleRow("Keep the Mac awake while downloading", isOn: $model.preventSleep)
                 }
             }
             settingsCard("Delete", symbol: "trash") {
                 VStack(alignment: .leading, spacing: 7) {
                     toggleRow("Select file deletion by default", isOn: $deleteFiles)
                     Text("Files will be moved to Trash. Active downloads will be stopped.")
-                        .font(.system(size: 9.5))
+                        .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                         .padding(.leading, 24)
                 }
@@ -238,22 +244,22 @@ struct PreferencesView: View {
             settingsCard("Terminal", symbol: "terminal") {
                 VStack(alignment: .leading, spacing: 7) {
                     Text("Run velodrop from Terminal to download directly.")
-                        .font(.system(size: 11))
+                        .font(.system(size: 12.5))
                     HStack {
                         Toggle("Also install vd", isOn: $includeShortCommand)
                             .toggleStyle(.checkbox)
-                            .font(.system(size: 11))
+                            .font(.system(size: 12.5))
                         Spacer()
                         Button("Install Terminal Command", action: installTerminalCommand)
                             .buttonStyle(VDSecondaryButtonStyle(compact: true))
                     }
                     Text("Commands are installed in ~/.local/bin. Add this directory to your shell’s PATH if needed.")
-                        .font(.system(size: 9.5))
+                        .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     if let terminalMessage {
                         Text(terminalMessage)
-                            .font(.system(size: 10.5))
+                            .font(.system(size: 11.5))
                             .foregroundStyle(terminalError ? VD.orange : VD.green)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -264,10 +270,10 @@ struct PreferencesView: View {
                     HStack(spacing: 10) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("VeloDrop \(currentVersion)")
-                                .font(.system(size: 11, weight: .medium))
+                                .font(.system(size: 12.5, weight: .medium))
                                 .monospacedDigit()
                             Text("Updates replace the running version and reopen the app automatically.")
-                                .font(.system(size: 9.5))
+                                .font(.system(size: 11))
                                 .foregroundStyle(.secondary)
                         }
                         Spacer()
@@ -277,7 +283,7 @@ struct PreferencesView: View {
                     }
                     if let updateMessage {
                         Text(updateMessage)
-                            .font(.system(size: 9.5))
+                            .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -310,11 +316,11 @@ struct PreferencesView: View {
                 VStack(spacing: 0) {
                     HStack(spacing: 10) {
                         Text("Simultaneous downloads")
-                            .font(.system(size: 11))
+                            .font(.system(size: 12.5))
                         Spacer()
                         Stepper(value: $model.simultaneousDownloads, in: 1...10) {
                             Text("\(model.simultaneousDownloads)")
-                                .font(.system(size: 11, weight: .medium))
+                                .font(.system(size: 12.5, weight: .medium))
                                 .monospacedDigit()
                                 .frame(width: 20)
                         }
@@ -324,7 +330,7 @@ struct PreferencesView: View {
                     Divider().overlay(VD.hairline)
                     HStack(spacing: 10) {
                         Text("Connections per file")
-                            .font(.system(size: 11))
+                            .font(.system(size: 12.5))
                         Spacer()
                         Picker("Connections per file", selection: $model.maxConnections) {
                             ForEach(1...16, id: \.self) { Text("\($0)").tag($0) }
@@ -339,7 +345,7 @@ struct PreferencesView: View {
             settingsCard("Files", symbol: "doc.on.doc") {
                 HStack(spacing: 10) {
                     Text("If a file already exists")
-                        .font(.system(size: 11))
+                        .font(.system(size: 12.5))
                     Spacer()
                     Picker("If a file already exists", selection: $model.existingFilePolicy) {
                         Text("Keep both files").tag(ExistingFilePolicy.rename)
@@ -355,7 +361,7 @@ struct PreferencesView: View {
                 VStack(alignment: .leading, spacing: 7) {
                     toggleRow("Confirm browser downloads", isOn: $model.confirmBrowserDownloads)
                     Text("Choose VeloDrop, your browser, or cancel in the download confirmation window.")
-                        .font(.system(size: 9.5))
+                        .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                         .padding(.leading, 24)
                 }
@@ -369,7 +375,7 @@ struct PreferencesView: View {
                 VStack(alignment: .leading, spacing: 7) {
                     HStack(spacing: 10) {
                         Text("Total download speed")
-                            .font(.system(size: 11))
+                            .font(.system(size: 12.5))
                         Spacer()
                         Picker("Total download speed", selection: $model.bandwidthLimit) {
                             Text("Unlimited").tag(Int64(0))
@@ -382,13 +388,13 @@ struct PreferencesView: View {
                         .frame(width: 130)
                     }
                     Text("Per-download limits and connections can be changed in Download Progress.")
-                        .font(.system(size: 9.5))
+                        .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                 }
             }
             settingsCard("Proxy", symbol: "network") {
                 Text("Browser downloads use the captured browser route. Other downloads use the macOS system proxy.")
-                    .font(.system(size: 10.5))
+                    .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -403,7 +409,7 @@ struct PreferencesView: View {
                 VStack(spacing: 0) {
                     toggleRow("Take over browser downloads", isOn: $model.browserTakeoverEnabled)
                     Text("Ordinary files that match these rules are offered in VeloDrop instead of in the browser.")
-                        .font(.system(size: 9.5))
+                        .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                         .padding(.leading, 24)
                         .fixedSize(horizontal: false, vertical: true)
@@ -413,9 +419,9 @@ struct PreferencesView: View {
                     HStack(alignment: .center, spacing: 10) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Minimum file size")
-                                .font(.system(size: 11))
+                                .font(.system(size: 12.5))
                             Text("Smaller files stay in the browser.")
-                                .font(.system(size: 9.5))
+                                .font(.system(size: 11))
                                 .foregroundStyle(.secondary)
                         }
                         Spacer()
@@ -429,7 +435,7 @@ struct PreferencesView: View {
                                 if value > 10_240 { model.browserMinimumMiB = 10_240 }
                             }
                         Text("MiB")
-                            .font(.system(size: 10.5))
+                            .font(.system(size: 11.5))
                             .foregroundStyle(.secondary)
                     }
                     .padding(.vertical, 7)
@@ -438,45 +444,211 @@ struct PreferencesView: View {
 
                     toggleRow("Reuse browser session headers", isOn: $model.browserReuseSessionHeaders)
                     Text("Only the accepted download may use its cookies and request headers. Redirects never receive them.")
-                        .font(.system(size: 9.5))
+                        .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                         .padding(.leading, 24)
                         .fixedSize(horizontal: false, vertical: true)
 
                     Divider().overlay(VD.hairline).padding(.leading, 24)
 
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 4) {
-                            Text("Keep these sites in the browser")
-                                .font(.system(size: 11))
-                            Spacer()
-                            if excludedHostCount > 0 {
-                                Text("\(excludedHostCount) sites")
-                                    .font(.system(size: 9.5))
-                                    .foregroundStyle(.tertiary)
+                    toggleRow("Take over files of unknown size", isOn: $model.takeUnknownSize)
+                    Text("Some servers don’t report a size until the download starts.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .padding(.leading, 24)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    Divider().overlay(VD.hairline).padding(.leading, 24)
+
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(model.isTakeoverPaused ? "Takeover is paused" : "Pause takeover")
+                                .font(.system(size: 12.5))
+                            if let until = model.takeoverPausedUntil, model.isTakeoverPaused {
+                                Text("Downloads stay in the browser until \(until.formatted(date: .omitted, time: .shortened)).")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                Text("Also available from the menu bar and the extension.")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
                             }
                         }
-                        TextEditor(text: $model.browserExcludedHosts)
-                            .font(.system(size: 10.5, design: .monospaced))
-                            .scrollContentBackground(.hidden)
-                            .padding(6)
-                            .frame(height: 58)
-                            .background(Color.primary.opacity(0.035),
-                                        in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .strokeBorder(VD.hairline, lineWidth: 0.8)
-                            )
-                        Text("One domain per line. Rules check the download URL, the final URL, and the page that started it.")
-                            .font(.system(size: 9.5))
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer()
+                        if model.isTakeoverPaused {
+                            Button("Resume") { model.pauseTakeover(minutes: 0) }
+                                .buttonStyle(VDSecondaryButtonStyle(compact: true))
+                        } else {
+                            Menu("Pause") {
+                                Button("30 Minutes") { model.pauseTakeover(minutes: 30) }
+                                Button("2 Hours") { model.pauseTakeover(minutes: 120) }
+                                Button("Until Tomorrow") { model.pauseTakeover(minutes: minutesUntilTomorrow) }
+                            }
+                            .menuStyle(.borderlessButton)
+                            .fixedSize()
+                        }
                     }
-                    .padding(.top, 7)
+                    .padding(.vertical, 7)
                 }
             }
 
+            settingsCard("File Types", symbol: "doc.badge.gearshape") {
+                VStack(alignment: .leading, spacing: 10) {
+                    fileTypeField("Always leave in the browser", placeholder: "torrent ics pdf",
+                                  text: $model.skipFileTypes)
+                    fileTypeField("Always offer to VeloDrop, at any size", placeholder: "dmg iso pkg zip",
+                                  text: $model.alwaysFileTypes)
+                    Text("Separate extensions with spaces or commas. File types take priority over the minimum size.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            settingsCard("Site Rules", symbol: "globe") {
+                VStack(alignment: .leading, spacing: 8) {
+                    if model.siteRules.isEmpty {
+                        Text("No site rules yet. Add one below, use the extension on a site, or let VeloDrop suggest one.")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.vertical, 4)
+                    } else {
+                        VStack(spacing: 0) {
+                            ForEach(model.siteRules) { rule in
+                                siteRuleRow(rule)
+                                if rule.id != model.siteRules.last?.id {
+                                    Divider().overlay(VD.hairline).padding(.leading, 30)
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 10)
+                        .background(Color.primary.opacity(0.03),
+                                    in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .strokeBorder(VD.hairline, lineWidth: 0.8)
+                        )
+                    }
+                    HStack(spacing: 8) {
+                        TextField("example.com", text: $newSite)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 12, design: .monospaced))
+                            .onSubmit(addSite)
+                        Picker("Mode", selection: $newSiteMode) {
+                            Text("Use the Browser").tag(SiteMode.browser)
+                            Text("Always VeloDrop").tag(SiteMode.velodrop)
+                        }
+                        .labelsHidden()
+                        .fixedSize()
+                        Button("Add", action: addSite)
+                            .buttonStyle(VDSecondaryButtonStyle(compact: true))
+                            .disabled(SiteKey.host(from: newSite) == nil)
+                    }
+                    Text("A rule covers the site and its subdomains. It checks the download URL, the final URL, and the page that started it.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            settingsCard("Learning", symbol: "brain") {
+                VStack(alignment: .leading, spacing: 7) {
+                    toggleRow("Suggest leaving a site to the browser", isOn: $model.learnSitePreferences)
+                    Text("After you send \(SiteMemory.declineThreshold) downloads from the same site back to the browser within a week, or VeloDrop fails there \(SiteMemory.failureThreshold) times, VeloDrop asks whether to stop taking over that site.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .padding(.leading, 24)
+                        .fixedSize(horizontal: false, vertical: true)
+                    let limits = model.siteMemory.connectionLimits
+                    if !limits.isEmpty {
+                        Divider().overlay(VD.hairline).padding(.leading, 24)
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Servers limited to one connection")
+                                    .font(.system(size: 12.5))
+                                Text(limits.keys.sorted().joined(separator: ", "))
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(2)
+                                    .truncationMode(.tail)
+                            }
+                            Spacer()
+                            Button("Reset", action: model.clearLearnedConnectionLimits)
+                                .buttonStyle(VDSecondaryButtonStyle(compact: true))
+                        }
+                        .padding(.leading, 24)
+                    }
+                }
+            }
         }
+    }
+
+    private var minutesUntilTomorrow: Int {
+        let calendar = Calendar.current
+        let tomorrow = calendar.startOfDay(for: calendar.date(byAdding: .day, value: 1, to: Date()) ?? Date())
+        return max(1, Int(tomorrow.timeIntervalSinceNow / 60))
+    }
+
+    private func fileTypeField(_ title: LocalizedStringKey, placeholder: String,
+                               text: Binding<String>) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(.system(size: 12.5))
+            TextField(placeholder, text: text)
+                .textFieldStyle(.roundedBorder)
+                .font(.system(size: 12, design: .monospaced))
+        }
+    }
+
+    private func siteRuleRow(_ rule: SiteRule) -> some View {
+        HStack(spacing: 9) {
+            Image(systemName: rule.mode == .browser ? "safari" : "arrow.down.circle.fill")
+                .font(.system(size: 13))
+                .foregroundStyle(rule.mode == .browser ? VD.orange : VD.accent)
+                .frame(width: 20)
+            Text(rule.host)
+                .font(.system(size: 12, design: .monospaced))
+                .lineLimit(1)
+                .truncationMode(.middle)
+            if rule.source != .manual {
+                Text("Learned")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(VD.purple)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(VD.purple.opacity(0.12), in: Capsule())
+                    .help(rule.source == .declines ? "Added after you declined downloads from this site."
+                                                   : "Added after VeloDrop failed on this site.")
+            }
+            Spacer()
+            Picker("Mode", selection: Binding(
+                get: { rule.mode },
+                set: { model.setSiteRule(host: rule.host, mode: $0, source: rule.source) }
+            )) {
+                Text("Use the Browser").tag(SiteMode.browser)
+                Text("Always VeloDrop").tag(SiteMode.velodrop)
+            }
+            .labelsHidden()
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            Button {
+                model.removeSiteRule(rule.host)
+            } label: {
+                Image(systemName: "minus.circle.fill")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .help("Remove Rule")
+        }
+        .padding(.vertical, 6)
+    }
+
+    private func addSite() {
+        guard SiteKey.host(from: newSite) != nil else { return }
+        model.setSiteRule(host: newSite, mode: newSiteMode)
+        newSite = ""
     }
 
     private var browserConnectors: some View {
@@ -530,7 +702,7 @@ struct PreferencesView: View {
                         Text(registered ? "Waiting for extension" : "Connector not set up").foregroundStyle(.secondary)
                     }
                 }
-                .font(.system(size: 10.5))
+                .font(.system(size: 11.5))
                 Spacer(minLength: 8)
                 if browser.isInstalled {
                     if registered, ready {
@@ -562,7 +734,7 @@ struct PreferencesView: View {
             }
             if let error = model.browserTestErrors[browser.id], registered {
                 Label(error, systemImage: "exclamationmark.circle")
-                    .font(.system(size: 10.5))
+                    .font(.system(size: 11.5))
                     .foregroundStyle(VD.orange)
                     .padding(.leading, 35)
                     .fixedSize(horizontal: false, vertical: true)
@@ -651,13 +823,6 @@ struct PreferencesView: View {
         }
     }
 
-    private var excludedHostCount: Int {
-        model.browserExcludedHosts
-            .split(whereSeparator: { $0.isWhitespace || $0 == "," || $0 == ";" })
-            .filter { !$0.isEmpty }
-            .count
-    }
-
     private func settingsCard<Content: View>(_ title: LocalizedStringKey, symbol: String,
                                              @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 9) {
@@ -677,7 +842,7 @@ struct PreferencesView: View {
         HStack(spacing: 8) {
             Toggle(title, isOn: isOn)
                 .toggleStyle(.checkbox)
-                .font(.system(size: 11))
+                .font(.system(size: 12.5))
             Spacer()
         }
         .padding(.vertical, 4)

@@ -118,12 +118,15 @@ struct DownloadsPanel: View {
 
     private var layout: some View {
         GeometryReader { geometry in
+            // The top bar lives in the title bar. Its height comes from the
+            // window's unified toolbar, which also centers the window buttons.
+            let titlebarHeight = max(geometry.safeAreaInsets.top, 40)
             let canDockInspector = geometry.size.width >= 940
             let showsInspector = inspector && canDockInspector
             let canDockSidebar = geometry.size.width >= (showsInspector ? 1240 : 980)
             let showRates = visible.contains { $0.state == .downloading }
             VStack(spacing: 0) {
-                topBar(canDockSidebar: canDockSidebar)
+                topBar(canDockSidebar: canDockSidebar, height: titlebarHeight)
                 Divider().overlay(VD.hairline)
                 HStack(spacing: 0) {
                     if sidebar && canDockSidebar {
@@ -142,6 +145,7 @@ struct DownloadsPanel: View {
                 Divider().overlay(VD.hairline)
                 statusBar
             }
+            .ignoresSafeArea(.container, edges: .top)
         }
     }
 
@@ -161,12 +165,14 @@ struct DownloadsPanel: View {
 
     // MARK: - Top bar
 
-    private func topBar(canDockSidebar: Bool) -> some View {
+    private func topBar(canDockSidebar: Bool, height: CGFloat) -> some View {
         HStack(spacing: 12) {
             if canDockSidebar {
-                VDIconButton(symbol: "sidebar.left", help: "Toggle Sidebar") { sidebar.toggle() }
+                VDIconButton(symbol: "sidebar.left", help: "Toggle Sidebar") {
+                    withAnimation(.snappy(duration: 0.22)) { sidebar.toggle() }
+                }
             }
-            BrandMark(size: 30)
+            BrandMark(size: 26)
             Text("VeloDrop")
                 .font(.system(size: 15, weight: .semibold))
             Spacer(minLength: 8)
@@ -180,9 +186,16 @@ struct DownloadsPanel: View {
             .keyboardShortcut("n")
             VDIconButton(symbol: "gearshape", help: "Settings", action: openPreferences)
         }
-        .padding(.horizontal, 16)
-        .frame(height: 56)
-        .background(Color(nsColor: .windowBackgroundColor).ignoresSafeArea(edges: .top))
+        // Leave room for the close, minimize, and zoom buttons.
+        .padding(.leading, 80)
+        .padding(.trailing, 14)
+        .frame(height: height)
+        .background {
+            ZStack {
+                Color(nsColor: .windowBackgroundColor)
+                WindowDragArea()
+            }
+        }
     }
 
     private var searchField: some View {
@@ -205,8 +218,8 @@ struct DownloadsPanel: View {
             }
         }
         .padding(.horizontal, 9)
-        .frame(width: 210, height: 28)
-        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .frame(width: 220, height: 28)
+        .vdGlass(cornerRadius: 7, fallback: Color.primary.opacity(0.05))
         .overlay(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .strokeBorder(VD.hairline, lineWidth: 0.8)
@@ -757,7 +770,7 @@ private struct DownloadSidebar: View {
                 .padding(10)
         }
         .frame(maxHeight: .infinity, alignment: .top)
-        .background(VD.sidebar)
+        .background(VisualEffectBackground(material: .sidebar))
     }
 
     private var monthlyCard: some View {
