@@ -52,9 +52,10 @@ if [[ ! -x aria2c || "$(cat applied-patch 2>/dev/null || true)" != "$stamp" ]]; 
     tar -xzf "$openssl_archive"
     (
         cd "openssl-$openssl_version"
-        # Static libraries only. /var/empty keeps OpenSSL from loading a
-        # configuration file from a build path that may exist on another Mac.
-        run ../openssl-configure.log ./Configure "$target" no-shared no-tests no-docs no-apps \
+        # Static libraries only. no-module builds the legacy provider into
+        # libcrypto; aria2 loads it at startup. /var/empty keeps OpenSSL from
+        # loading a configuration file from a build path that may exist on another Mac.
+        run ../openssl-configure.log ./Configure "$target" no-shared no-module no-tests no-docs no-apps \
             --prefix="$build/openssl" --libdir=lib --openssldir=/var/empty
         run ../openssl-make.log make -j "$jobs" build_libs
         run ../openssl-install.log make install_dev
