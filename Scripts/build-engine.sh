@@ -66,7 +66,7 @@ if [[ ! -x aria2c || "$(cat applied-patch 2>/dev/null || true)" != "$stamp" ]]; 
     patch -p1 < "$patch"
     run ../configure.log env \
         OPENSSL_CFLAGS="-I$build/openssl/include" \
-        OPENSSL_LIBS="$build/openssl/lib/libssl.a $build/openssl/lib/libcrypto.a" \
+        OPENSSL_LIBS="$build/openssl/lib/libssl.a $build/openssl/lib/libcrypto.a -framework Security" \
         ./configure --without-appletls --with-openssl --without-gnutls --without-libcares \
         --without-sqlite3 --without-libssh2 --without-libxml2 --without-libexpat \
         --disable-bittorrent --disable-metalink --disable-nls

@@ -75,12 +75,15 @@ final class AppLifecycle: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let panel = NSPopover()
         panel.behavior = .transient
         panel.animates = true
-        panel.contentViewController = NSHostingController(rootView: MenuBarPanel(
+        let content = NSHostingController(rootView: MenuBarPanel(
             model: model,
             openDownloads: { [weak self, weak panel] in panel?.performClose(nil); self?.openDownloads() },
             openPreferences: { [weak self, weak panel] in panel?.performClose(nil); self?.openPreferences() },
             showProgress: { [weak self, weak panel] id in panel?.performClose(nil); self?.openProgress(id) }
         ))
+        // Let the popover follow the panel's height as downloads come and go.
+        content.sizingOptions = .preferredContentSize
+        panel.contentViewController = content
         popover = panel
         panel.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         panel.contentViewController?.view.window?.makeKey()
