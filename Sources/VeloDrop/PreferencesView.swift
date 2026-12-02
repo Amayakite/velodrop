@@ -65,6 +65,9 @@ struct PreferencesView: View {
     @State private var newSiteMode: SiteMode = .browser
     @AppStorage("deleteFilesByDefault") private var deleteFiles = true
     @AppStorage("playCompletionSound") private var playSound = false
+    @AppStorage("swipeActions") private var swipeActions = true
+    @AppStorage("scrollToZoom") private var scrollToZoom = true
+    @State private var choosingTypeFolder: FileCategory?
 
     init(model: DownloadModel, showBrowsers: Bool = false) {
         self.model = model
@@ -241,6 +244,29 @@ struct PreferencesView: View {
                         .padding(.leading, 24)
                 }
             }
+            settingsCard("Mouse and Trackpad", symbol: "computermouse") {
+                VStack(alignment: .leading, spacing: 0) {
+                    toggleRow("Zoom the list with ⌘ and the scroll wheel, or a pinch", isOn: $scrollToZoom)
+                    Divider().overlay(VD.hairline).padding(.leading, 24)
+                    toggleRow("Swipe a download sideways with two fingers", isOn: $swipeActions)
+                    Text("Swipe right to pause, resume, or show the file. Swipe left to remove a finished download from the list.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .padding(.leading, 24)
+                        .padding(.bottom, 6)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Divider().overlay(VD.hairline).padding(.leading, 24)
+                    VStack(alignment: .leading, spacing: 4) {
+                        gestureHint("Space or a force click", "Quick Look")
+                        gestureHint("Double-click or ⌘↓", "Open the file")
+                        gestureHint("Drag a finished download", "Copy the file to Finder or another app")
+                        gestureHint("⌘V in the list", "Download the links on the clipboard")
+                        gestureHint("⌘+  ⌘-  ⌘0", "Zoom in, zoom out, actual size")
+                    }
+                    .padding(.leading, 24)
+                    .padding(.top, 8)
+                }
+            }
             settingsCard("Terminal", symbol: "terminal") {
                 VStack(alignment: .leading, spacing: 7) {
                     Text("Run velodrop from Terminal to download directly.")
@@ -357,6 +383,7 @@ struct PreferencesView: View {
                     .frame(width: 170)
                 }
             }
+            typeFoldersCard
             settingsCard("Browser Takeover", symbol: "safari") {
                 VStack(alignment: .leading, spacing: 7) {
                     toggleRow("Confirm browser downloads", isOn: $model.confirmBrowserDownloads)
@@ -390,6 +417,30 @@ struct PreferencesView: View {
                     Text("Per-download limits and connections can be changed in Download Progress.")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
+                }
+            }
+            settingsCard("Quick Speed Limit", symbol: "tortoise") {
+                VStack(alignment: .leading, spacing: 7) {
+                    toggleRow("Limit speed now", isOn: $model.speedLimitMode)
+                    HStack(spacing: 10) {
+                        Text("Limited total speed")
+                            .font(.system(size: 12.5))
+                        Spacer()
+                        Picker("Limited total speed", selection: $model.speedLimitModeRate) {
+                            Text(verbatim: "256 KB/s").tag(Int64(256_000))
+                            Text(verbatim: "512 KB/s").tag(Int64(512_000))
+                            Text(verbatim: "1 MB/s").tag(Int64(1_000_000))
+                            Text(verbatim: "2 MB/s").tag(Int64(2_000_000))
+                            Text(verbatim: "5 MB/s").tag(Int64(5_000_000))
+                        }
+                        .labelsHidden()
+                        .menuStyle(.borderlessButton)
+                        .frame(width: 130)
+                    }
+                    Text("Use it during a video call or on a slow connection. Switch it with the tortoise in the status bar or the menu bar, or with ⇧⌘T.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             settingsCard("Proxy", symbol: "network") {
@@ -823,6 +874,91 @@ struct PreferencesView: View {
         }
     }
 
+    private func gestureHint(_ gesture: LocalizedStringKey, _ result: LocalizedStringKey) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(gesture)
+                .font(.system(size: 11, weight: .medium))
+                .frame(width: 190, alignment: .leading)
+            Text(result)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private var typeFoldersCard: some View {
+        settingsCard("Folders by File Type", symbol: "folder.badge.gearshape") {
+            VStack(alignment: .leading, spacing: 0) {
+                Text("New downloads of these kinds go to their own folder. The rest use the default folder.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .padding(.bottom, 6)
+                    .fixedSize(horizontal: false, vertical: true)
+                ForEach(FileCategory.allCases, id: \.self) { category in
+                    if category != FileCategory.allCases.first { Divider().overlay(VD.hairline).padding(.leading, 24) }
+                    HStack(spacing: 8) {
+                        Image(systemName: category.symbol)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 16)
+                        Text(category.title)
+                            .font(.system(size: 12.5))
+                        Spacer()
+                        typeFolderMenu(category)
+                    }
+                    .padding(.vertical, 4)
+                }
+            }
+        }
+        .fileImporter(isPresented: Binding(
+            get: { choosingTypeFolder != nil },
+            set: { if !$0 { choosingTypeFolder = nil } }
+        ), allowedContentTypes: [.folder]) { result in
+            if let category = choosingTypeFolder, let url = try? result.get() {
+                model.typeFolders[category] = url.path
+            }
+            choosingTypeFolder = nil
+        }
+    }
+
+    private func typeFolderMenu(_ category: FileCategory) -> some View {
+        let current = model.typeFolders[category]
+        return Menu {
+            Button {
+                model.typeFolders[category] = nil
+            } label: {
+                if current == nil { Label("Default Folder", systemImage: "checkmark") } else { Text("Default Folder") }
+            }
+            if let suggested = category.suggestedFolder {
+                Button {
+                    model.typeFolders[category] = suggested.path
+                } label: {
+                    let name = FileManager.default.displayName(atPath: suggested.path)
+                    if current == suggested.path { Label(name, systemImage: "checkmark") } else { Text(name) }
+                }
+            }
+            if let current, current != category.suggestedFolder?.path {
+                Button {} label: { Label(FileManager.default.displayName(atPath: current), systemImage: "checkmark") }
+                    .disabled(true)
+            }
+            Divider()
+            Button("Choose Folder…") { choosingTypeFolder = category }
+        } label: {
+            HStack(spacing: 5) {
+                if let current {
+                    Image(nsImage: FolderMenu.icon(current))
+                    Text(FileManager.default.displayName(atPath: current))
+                } else {
+                    Text("Default Folder")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .font(.system(size: 12))
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help(current ?? model.defaultFolder)
+    }
+
     private func settingsCard<Content: View>(_ title: LocalizedStringKey, symbol: String,
                                              @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 9) {
@@ -900,4 +1036,39 @@ struct PreferencesView: View {
         }
     }
 
+}
+
+extension FileCategory {
+    var title: LocalizedStringKey {
+        switch self {
+        case .video: "Video"
+        case .audio: "Audio"
+        case .image: "Images"
+        case .document: "Documents"
+        case .archive: "Archives and Disk Images"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .video: "film"
+        case .audio: "music.note"
+        case .image: "photo"
+        case .document: "doc.text"
+        case .archive: "archivebox"
+        }
+    }
+
+    /// The macOS folder meant for this kind of file, if there is one.
+    var suggestedFolder: URL? {
+        let directory: FileManager.SearchPathDirectory
+        switch self {
+        case .video: directory = .moviesDirectory
+        case .audio: directory = .musicDirectory
+        case .image: directory = .picturesDirectory
+        case .document: directory = .documentDirectory
+        case .archive: return nil
+        }
+        return FileManager.default.urls(for: directory, in: .userDomainMask).first
+    }
 }

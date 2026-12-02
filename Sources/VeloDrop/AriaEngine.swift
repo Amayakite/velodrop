@@ -262,6 +262,12 @@ final class AriaEngine {
         let _: Int = try await call("aria2.changePosition", [gid(id), first ? 0 : 10000, "POS_SET"])
     }
 
+    /// Moves a waiting download to `index` in aria2's waiting list.
+    func position(_ id: UUID, at index: Int) async throws {
+        guard attached.contains(id) else { return }
+        let _: Int = try await call("aria2.changePosition", [gid(id), max(0, index), "POS_SET"])
+    }
+
     func statuses(_ ids: [UUID]) async throws -> [UUID: EngineStatus] {
         guard !ids.isEmpty else { return [:] }
         let properties = ["status", "totalLength", "completedLength", "downloadSpeed", "connections",

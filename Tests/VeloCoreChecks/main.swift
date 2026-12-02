@@ -272,6 +272,73 @@ func checkEngineDiagnostics() {
     check(headers.scopedFields == ["Sec-Fetch-Mode": "navigate", "Cookie": "a=b"])
 }
 
+func checkLibraryHelpers() throws {
+    let lines = LinkBatch.parse("""
+    https://example.com/a.zip
+
+    not a link
+    https://example.com/a.zip
+    ftp://example.com/b.zip
+    http://example.com/
+    """)
+    check(lines.map(\.status) == [.valid, .invalid, .duplicate, .invalid, .valid])
+    check(lines[0].fileName == "a.zip" && lines[4].fileName == "example.com")
+    check(LinkBatch.validURLs(in: "https://x.test/1\nhttps://x.test/1\nbad").count == 1)
+    let found = LinkBatch.links(in: "Get https://example.com/one.dmg and notes.zip, or https://example.com/two.pkg.")
+    check(found.map(\.lastPathComponent) == ["one.dmg", "two.pkg"])
+    check(LinkBatch.links(in: "plain words only").isEmpty)
+
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = TimeZone(identifier: "UTC")!
+    let now = Date(timeIntervalSince1970: 1_780_000_000)
+    let day: TimeInterval = 24 * 60 * 60
+    check(DownloadGroup.of(now, now: now, calendar: calendar) == .today)
+    check(DownloadGroup.of(now - day, now: now, calendar: calendar) == .yesterday)
+    check(DownloadGroup.of(now - 4 * day, now: now, calendar: calendar) == .previousWeek)
+    check(DownloadGroup.of(now - 20 * day, now: now, calendar: calendar) == .previousMonth)
+    check(DownloadGroup.of(now - 90 * day, now: now, calendar: calendar) == .earlier)
+
+    check(FileCategory(fileName: "Movie.MKV") == .video)
+    check(FileCategory(fileName: "song.flac") == .audio)
+    check(FileCategory(fileName: "photo.heic") == .image)
+    check(FileCategory(fileName: "report.pdf") == .document)
+    check(FileCategory(fileName: "installer.dmg") == .archive)
+    check(FileCategory(fileName: "noextension") == nil)
+
+    var a = try Transfer(url: URL(string: "https://example.com/a")!)
+    var b = try Transfer(url: URL(string: "https://example.com/b")!)
+    var c = try Transfer(url: URL(string: "https://example.com/c")!)
+    a.queueOrder = 10; b.queueOrder = 20; c.queueOrder = 30
+    check(QueueOrder.sorted([c, a, b]).map(\.id) == [a.id, b.id, c.id])
+    c.priority = 1
+    check(QueueOrder.sorted([a, b, c]).first?.id == c.id)
+    c.priority = nil
+    let moved = QueueOrder.move(c.id, before: a.id, in: [a.id, b.id, c.id])
+    check(moved == [c.id, a.id, b.id])
+    check(QueueOrder.move(a.id, before: nil, in: [a.id, b.id]) == [b.id, a.id])
+    let positions = QueueOrder.positions(for: moved, current: [a, b, c])
+    check(positions[c.id] == 10 && positions[a.id] == 11 && positions[b.id] == 12)
+
+    let evening = calendar.date(from: DateComponents(year: 2026, month: 5, day: 1, hour: 22))!
+    let start = ScheduleTime.next(hour: 1, after: evening, calendar: calendar)
+    check(calendar.component(.hour, from: start) == 1 && start > evening && start.timeIntervalSince(evening) == 3 * 60 * 60)
+
+    check(ZoomLevel.larger(than: 1) == 1.1 && ZoomLevel.smaller(than: 1) == 0.9)
+    check(ZoomLevel.larger(than: 1.6) == 1.6 && ZoomLevel.smaller(than: 0.8) == 0.8)
+    check(ZoomLevel.clamp(9) == 1.6 && ZoomLevel.clamp(.nan) == 1)
+
+    // Records written by 0.10 have no queue or schedule fields.
+    var old = try Transfer(url: URL(string: "https://example.com/old.zip")!)
+    old.state = .paused
+    var json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(old)) as! [String: Any]
+    json.removeValue(forKey: "queueOrder")
+    json.removeValue(forKey: "startAt")
+    let decoded = try JSONDecoder().decode(Transfer.self, from: JSONSerialization.data(withJSONObject: json))
+    check(decoded.queueOrder == nil && decoded.startAt == nil && !decoded.isScheduled)
+    old.startAt = Date()
+    check(old.isScheduled)
+}
+
 try checkCollisionPoliciesAndBrowserOutcomes()
 try checkBrowserInputCannotSetDestinationOrCredentials()
 try checkHandoffAndPublishKeepExistingFileAndQuarantine()
@@ -279,4 +346,5 @@ try checkBrowserHistoryAndRequestPrivacy()
 try checkTerminalIntakeAndCommandInstall()
 try checkSiteRulesAndLearning()
 checkEngineDiagnostics()
+try checkLibraryHelpers()
 print("Core checks passed.")

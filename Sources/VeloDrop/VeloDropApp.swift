@@ -9,15 +9,10 @@ struct VeloDropApp: App {
     var body: some Scene {
         Settings { EmptyView() }
             .commands {
-                CommandGroup(replacing: .appSettings) {
-                    Button("Settings…", action: lifecycle.openPreferences).keyboardShortcut(",")
-                }
-                CommandGroup(after: .appInfo) {
-                    Button("Check for Updates…", action: lifecycle.openUpdates)
-                }
-                CommandGroup(after: .windowArrangement) {
-                    Button("Downloads", action: lifecycle.openDownloads)
-                }
+                VeloDropCommands(controller: lifecycle.controller, signal: lifecycle.menuSignal,
+                                 openPreferences: { lifecycle.openPreferences() },
+                                 openUpdates: { lifecycle.openUpdates() },
+                                 openDownloads: { lifecycle.openDownloads() })
             }
 
     }
@@ -25,7 +20,11 @@ struct VeloDropApp: App {
 
 @MainActor
 final class AppLifecycle: NSObject, NSApplicationDelegate, NSWindowDelegate {
-    let model = DownloadModel()
+    let model: DownloadModel
+    let library: LibraryState
+    let controller: LibraryController
+    let menuSignal = MenuSignal()
+    private var events: LibraryEvents?
     private var statusItem: NSStatusItem?
     private weak var foregroundWindow: NSWindow?
     private var downloadsWindow: NSWindow?
@@ -34,6 +33,51 @@ final class AppLifecycle: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var suggestionPanel: NSPanel?
     private var suggestionID: String?
     private let dockProgress = DockProgressView()
+
+    override init() {
+        let model = DownloadModel()
+        let library = LibraryState()
+        self.model = model
+        self.library = library
+        controller = LibraryController(model: model, library: library)
+        super.init()
+    }
+
+    /// Keeps the menu bar's enabled items and checkmarks current.
+    private func observeMenuState() {
+        withObservationTracking {
+            refreshMenuState()
+        } onChange: { [weak self] in
+            DispatchQueue.main.async { self?.observeMenuState() }
+        }
+    }
+
+    private func refreshMenuState() {
+        let state = controller.menuState()
+        if state != menuSignal.state { menuSignal.state = state }
+    }
+
+    /// Right-click on the Dock icon.
+    func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+        let menu = NSMenu()
+        menu.addItem(withTitle: String(localized: "New Download…"), action: #selector(dockNewDownload), keyEquivalent: "")
+        menu.addItem(.separator())
+        if model.userTransfers.contains(where: { $0.state.running }) {
+            menu.addItem(withTitle: String(localized: "Pause All"), action: #selector(dockPauseAll), keyEquivalent: "")
+        }
+        if model.userTransfers.contains(where: { $0.state == .paused && $0.url != nil }) {
+            menu.addItem(withTitle: String(localized: "Resume All"), action: #selector(dockResumeAll), keyEquivalent: "")
+        }
+        let limit = menu.addItem(withTitle: String(localized: "Limit Speed"), action: #selector(dockToggleLimit), keyEquivalent: "")
+        limit.state = model.speedLimitMode ? .on : .off
+        for item in menu.items { item.target = self }
+        return menu
+    }
+
+    @objc private func dockNewDownload() { controller.newDownload() }
+    @objc private func dockPauseAll() { controller.pauseAll() }
+    @objc private func dockResumeAll() { controller.resumeAll() }
+    @objc private func dockToggleLimit() { controller.setSpeedLimitMode(!model.speedLimitMode) }
 
     private func updateStatusItem() {
         withObservationTracking {
@@ -79,7 +123,8 @@ final class AppLifecycle: NSObject, NSApplicationDelegate, NSWindowDelegate {
             model: model,
             openDownloads: { [weak self, weak panel] in panel?.performClose(nil); self?.openDownloads() },
             openPreferences: { [weak self, weak panel] in panel?.performClose(nil); self?.openPreferences() },
-            showProgress: { [weak self, weak panel] id in panel?.performClose(nil); self?.openProgress(id) }
+            showProgress: { [weak self, weak panel] id in panel?.performClose(nil); self?.openProgress(id) },
+            newDownload: { [weak self, weak panel] in panel?.performClose(nil); self?.controller.newDownload() }
         ))
         // Let the popover follow the panel's height as downloads come and go.
         content.sizingOptions = .preferredContentSize
@@ -232,6 +277,20 @@ final class AppLifecycle: NSObject, NSApplicationDelegate, NSWindowDelegate {
         updateStatusItem()
         observeSiteSuggestion()
         updateSuggestionPanel()
+        controller.openProgress = { [weak self] id in self?.openProgress(id) }
+        controller.showWindow = { [weak self] in self?.openDownloads() }
+        let events = LibraryEvents(controller: controller)
+        events.install()
+        self.events = events
+        observeMenuState()
+        // Some menu items depend on time or on which window is in front,
+        // which observation does not see. Check again when that can change.
+        for name in [NSApplication.didBecomeActiveNotification, NSWindow.didBecomeKeyNotification,
+                     NSMenu.didBeginTrackingNotification] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refreshMenuState() }
+            }
+        }
         Notifier.shared.configure()
         Notifier.shared.onShow = { [weak self] id in self?.openProgress(id) }
         Notifier.shared.onOpen = { [weak self] id in
@@ -296,7 +355,11 @@ final class AppLifecycle: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         guard let window = notification.object as? NSWindow else { return }
         progressWindows = progressWindows.filter { $0.value !== window }
-        if window === downloadsWindow { downloadsWindow = nil }
+        if window === downloadsWindow {
+            downloadsWindow = nil
+            library.quickLookURL = nil
+            DispatchQueue.main.async { [weak self] in self?.refreshMenuState() }
+        }
         if window === settingsWindow { settingsWindow = nil }
         if window === welcomeWindow { welcomeWindow = nil }
     }
@@ -346,7 +409,8 @@ final class AppLifecycle: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if downloadsWindow == nil {
             downloadsWindow = makeWindow(title: "VeloDrop",
                                          contentSize: NSSize(width: 1100, height: 728)) {
-                DownloadsPanel(model: model, openPreferences: openPreferences, openBrowserPreferences: openBrowserPreferences)
+                DownloadsPanel(model: model, library: library, controller: controller,
+                               openPreferences: openPreferences, openBrowserPreferences: openBrowserPreferences)
                     .frame(minWidth: 820, minHeight: 540)
             }
             downloadsWindow?.styleMask.insert([.resizable, .fullSizeContentView])
@@ -360,8 +424,13 @@ final class AppLifecycle: NSObject, NSApplicationDelegate, NSWindowDelegate {
             downloadsWindow?.toolbarStyle = .unified
             downloadsWindow?.titlebarSeparatorStyle = .none
             downloadsWindow?.contentMinSize = NSSize(width: 820, height: 540)
+            // Reopen where the user left the window, at the size they chose.
+            downloadsWindow?.setFrameAutosaveName("VeloDropDownloads")
+            downloadsWindow?.setFrameUsingName("VeloDropDownloads")
         }
+        controller.window = downloadsWindow
         present(downloadsWindow)
+        refreshMenuState()
     }
 
     private func makeWindow<Content: View>(title: String, contentSize: NSSize? = nil,

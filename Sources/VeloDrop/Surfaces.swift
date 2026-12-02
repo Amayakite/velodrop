@@ -71,6 +71,7 @@ struct MenuBarPanel: View {
     let openDownloads: () -> Void
     let openPreferences: () -> Void
     let showProgress: (UUID) -> Void
+    var newDownload: () -> Void = {}
 
     private var current: [Transfer] {
         model.userTransfers.filter { !$0.state.terminal }.sorted { $0.createdAt > $1.createdAt }
@@ -168,6 +169,12 @@ struct MenuBarPanel: View {
         .onTapGesture {
             if item.state == .awaitingConfirmation { model.askToConfirm(item) } else { showProgress(item.id) }
         }
+        // Finished files drag straight from the menu bar into Finder or a chat.
+        .onDrag {
+            guard item.state == .completed, let path = item.finalPath,
+                  FileManager.default.fileExists(atPath: path) else { return NSItemProvider() }
+            return NSItemProvider(contentsOf: URL(fileURLWithPath: path)) ?? NSItemProvider()
+        }
     }
 
     private func detail(_ item: Transfer) -> String {
@@ -186,7 +193,20 @@ struct MenuBarPanel: View {
         HStack(spacing: 6) {
             Button("Open VeloDrop", action: openDownloads)
                 .buttonStyle(VDPrimaryButtonStyle(compact: true))
+            VDIconButton(symbol: "plus", help: "New Download", size: 26, action: newDownload)
             Spacer()
+            Button {
+                model.speedLimitMode.toggle()
+            } label: {
+                Image(systemName: "tortoise.fill")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(model.speedLimitMode ? VD.orange : .secondary)
+                    .frame(width: 26, height: 26)
+                    .background(model.speedLimitMode ? VD.orange.opacity(0.12) : .clear,
+                                in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .help(model.speedLimitMode ? "Turn Off Speed Limit" : "Limit Speed")
             Menu {
                 if model.userTransfers.contains(where: { $0.state.running }) {
                     Button("Pause All") {

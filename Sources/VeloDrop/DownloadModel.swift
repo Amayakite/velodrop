@@ -7,12 +7,43 @@ import VeloCore
 final class DownloadModel {
     private(set) var transfers: [Transfer] = []
     private(set) var duplicateInstance = false
-    var notice: String?
+    /// Messages at the bottom of the downloads window. Warnings stay until the
+    /// user closes them; other messages go away on their own.
+    private(set) var toasts: [Toast] = []
+    /// The latest warning. Setting it shows a warning toast; nil clears warnings.
+    var notice: String? {
+        get { toasts.last { $0.style == .warning }?.message }
+        set {
+            if let newValue { post(newValue, style: .warning) }
+            else { toasts.removeAll { $0.style == .warning } }
+        }
+    }
+    /// Completed downloads whose file is no longer where VeloDrop saved it.
+    private(set) var missingFiles: Set<UUID> = []
     var simultaneousDownloads: Int {
         didSet { UserDefaults.standard.set(simultaneousDownloads, forKey: "simultaneousDownloads") }
     }
     var bandwidthLimit: Int64 {
         didSet { UserDefaults.standard.set(bandwidthLimit, forKey: "bandwidthLimit") }
+    }
+    /// A second, lower limit that can be switched on quickly, for example
+    /// during a video call. It replaces the normal total limit while on.
+    var speedLimitMode: Bool {
+        didSet {
+            UserDefaults.standard.set(speedLimitMode, forKey: "speedLimitMode")
+            startLoop()
+        }
+    }
+    var speedLimitModeRate: Int64 {
+        didSet { UserDefaults.standard.set(speedLimitModeRate, forKey: "speedLimitModeRate") }
+    }
+    var effectiveBandwidthLimit: Int64 { speedLimitMode ? speedLimitModeRate : bandwidthLimit }
+    /// Folders for kinds of files. Kinds without a folder use the default folder.
+    var typeFolders: [FileCategory: String] {
+        didSet {
+            let stored = Dictionary(uniqueKeysWithValues: typeFolders.map { ($0.key.rawValue, $0.value) })
+            UserDefaults.standard.set(stored, forKey: "typeFolders")
+        }
     }
     var existingFilePolicy: ExistingFilePolicy {
         didSet { UserDefaults.standard.set(existingFilePolicy.rawValue, forKey: "existingFilePolicy") }
@@ -93,7 +124,7 @@ final class DownloadModel {
     var preventSleep: Bool {
         didSet {
             UserDefaults.standard.set(preventSleep, forKey: "preventSleepWhileDownloading")
-            holdWake(transfers.contains { $0.state.running })
+            refreshWake()
         }
     }
 
@@ -154,12 +185,21 @@ final class DownloadModel {
     @ObservationIgnored private var inspected = Set<UUID>()
     @ObservationIgnored private var singleConnectionRetries = Set<UUID>()
     @ObservationIgnored private var wakeActivity: NSObjectProtocol?
+    @ObservationIgnored private var appliedQueue: [UUID] = []
+    @ObservationIgnored private var scheduler: Task<Void, Never>?
 
     init(workspace: Workspace = .standard()) {
         self.workspace = workspace
         existingFilePolicy = ExistingFilePolicy(rawValue: UserDefaults.standard.string(forKey: "existingFilePolicy") ?? "rename") ?? .rename
         simultaneousDownloads = max(1, min(10, UserDefaults.standard.object(forKey: "simultaneousDownloads") as? Int ?? 3))
         bandwidthLimit = Int64(max(0, UserDefaults.standard.integer(forKey: "bandwidthLimit")))
+        speedLimitMode = UserDefaults.standard.bool(forKey: "speedLimitMode")
+        let slowRate = UserDefaults.standard.integer(forKey: "speedLimitModeRate")
+        speedLimitModeRate = slowRate > 0 ? Int64(slowRate) : 1_000_000
+        let storedFolders = UserDefaults.standard.dictionary(forKey: "typeFolders") as? [String: String] ?? [:]
+        typeFolders = Dictionary(uniqueKeysWithValues: storedFolders.compactMap { key, value in
+            FileCategory(rawValue: key).map { ($0, value) }
+        })
         defaultFolder = ProcessInfo.processInfo.environment["VELODROP_DESTINATION"] ?? UserDefaults.standard.string(forKey: "defaultFolder") ?? workspace.destination.path
         let executable = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/aria2c")
         let override = ProcessInfo.processInfo.environment["VELODROP_ENGINE"].map { URL(fileURLWithPath: $0) }
@@ -237,6 +277,8 @@ final class DownloadModel {
             abandons = FolderMonitor(workspace.abandons) { [weak self] in self?.startLoop() }
             drainInbox()
             confirmNextIfNeeded()
+            refreshMissingFiles()
+            armScheduler()
         } catch {
             notice = error.localizedDescription
         }
@@ -362,7 +404,12 @@ final class DownloadModel {
 
     // MARK: - System integration
 
-    /// Keeps the Mac from idle sleep and App Nap while downloads run.
+    /// Keeps the Mac from idle sleep and App Nap while downloads run or wait
+    /// for their scheduled start, which a sleeping Mac would miss.
+    private func refreshWake() {
+        holdWake(transfers.contains { $0.state.running || $0.isScheduled })
+    }
+
     private func holdWake(_ busy: Bool) {
         if busy && preventSleep {
             guard wakeActivity == nil else { return }
@@ -439,15 +486,345 @@ final class DownloadModel {
         return min(max(Double(received) / Double(total), 0), 1)
     }
 
+    // MARK: - Messages
+
+    struct Toast: Identifiable {
+        enum Style { case info, warning }
+        let id = UUID()
+        let message: String
+        let style: Style
+        var actionTitle: String?
+        var action: (@MainActor () -> Void)?
+    }
+
+    func post(_ message: String, style: Toast.Style = .info, actionTitle: String? = nil,
+              action: (@MainActor () -> Void)? = nil) {
+        toasts.removeAll { $0.message == message }
+        toasts.append(Toast(message: message, style: style, actionTitle: actionTitle, action: action))
+        if toasts.count > 4 { toasts.removeFirst(toasts.count - 4) }
+        guard style == .info, let id = toasts.last?.id else { return }
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(actionTitle == nil ? 4 : 8))
+            self?.dismissToast(id)
+        }
+    }
+
+    func dismissToast(_ id: UUID) {
+        toasts.removeAll { $0.id == id }
+    }
+
+    // MARK: - Files and links
+
+    func refreshMissingFiles() {
+        var missing = Set<UUID>()
+        for item in transfers where item.state == .completed {
+            if let path = item.finalPath, !FileManager.default.fileExists(atPath: path) { missing.insert(item.id) }
+        }
+        if missing != missingFiles { missingFiles = missing }
+    }
+
+    func isMissing(_ transfer: Transfer) -> Bool { missingFiles.contains(transfer.id) }
+
+    /// The link to show or copy: the link VeloDrop downloads from, or for a
+    /// finished browser download, the address saved without its query.
+    func link(for transfer: Transfer) -> URL? { transfer.url ?? transfer.sourceURL }
+
+    func copyLinks(_ items: [Transfer]) {
+        let links = items.compactMap { link(for: $0)?.absoluteString }
+        guard !links.isEmpty else { return }
+        let board = NSPasteboard.general
+        board.clearContents()
+        board.setString(links.joined(separator: "\n"), forType: .string)
+        post(links.count == 1 ? String(localized: "Link copied.") : String(localized: "\(links.count) links copied."))
+    }
+
+    /// A link the user added can be downloaded again. Browser links are not
+    /// kept, because they often stop working once the browser session ends.
+    func canDownloadAgain(_ transfer: Transfer) -> Bool {
+        transfer.browserTestID == nil && !transfer.fromBrowser && link(for: transfer) != nil &&
+            (transfer.state == .completed || transfer.state == .canceled)
+    }
+
+    func downloadAgain(_ items: [Transfer]) {
+        var added = 0
+        for item in items where canDownloadAgain(item) {
+            guard let url = link(for: item),
+                  (try? enqueue(url, name: item.name, folder: workspace.directory(for: item).path, start: .now)) != nil
+            else { continue }
+            added += 1
+            // The old record only points at a file that is gone, or never existed.
+            if item.state != .completed || isMissing(item) { removeHistory(item) }
+        }
+        guard added > 0 else { return }
+        refreshMissingFiles()
+        startLoop()
+    }
+
+    /// Opens the page a download came from, in the browser it came from.
+    func openDownloadPage(_ transfer: Transfer) {
+        guard let page = transfer.referringPage ?? link(for: transfer) else { return }
+        openInBrowser(page, browser: transfer.sourceBrowser)
+    }
+
+    /// Lets the browser download a link VeloDrop could not.
+    func openLinkInBrowser(_ transfer: Transfer) {
+        guard let url = link(for: transfer) else { return }
+        openInBrowser(url, browser: transfer.sourceBrowser)
+    }
+
+    private func openInBrowser(_ url: URL, browser: BrowserID?) {
+        if let browser, let app = SupportedBrowser.supported.first(where: { $0.id == browser }), app.appURL != nil {
+            app.open(url)
+        } else {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    /// The site the user would recognize for a download, for site rules.
+    func siteKey(_ transfer: Transfer) -> String? { pageSite(transfer) }
+
+    func keepSiteInBrowser(_ transfer: Transfer) {
+        guard let site = siteKey(transfer) else { return }
+        setSiteRule(host: site, mode: .browser)
+        post(String(localized: "Downloads from \(site) will stay in the browser."))
+    }
+
+    func retrySingleConnection(_ transfer: Transfer) {
+        guard var item = transfers.first(where: { $0.id == transfer.id }),
+              item.state == .failed, item.url != nil else { return }
+        item.connectionLimit = 1
+        guard save(item) else { return }
+        change(item.id, to: .queued)
+    }
+
+    // MARK: - Removing with undo
+
+    struct TrashedFile {
+        let original: URL
+        let trash: URL
+    }
+
+    /// Removes finished downloads from the list and keeps their files.
+    func removeFromList(_ items: [Transfer], undoManager: UndoManager?) {
+        let removed = remove(items)
+        guard !removed.isEmpty else { return }
+        registerRestore(removed, trashed: [], undoManager: undoManager)
+        let message = removed.count == 1
+            ? String(localized: "Removed “\(removed[0].displayName)” from the list.")
+            : String(localized: "Removed \(removed.count) downloads from the list.")
+        post(message, actionTitle: String(localized: "Undo")) { [weak self] in self?.restore(removed, trashed: []) }
+    }
+
+    /// Moves the files of finished downloads to the Trash and removes them from
+    /// the list. Downloads without a file of their own are only removed.
+    func moveToTrash(_ items: [Transfer], undoManager: UndoManager?) {
+        var trashed: [TrashedFile] = []
+        var kept: [Transfer] = []
+        for item in items {
+            guard let current = transfers.first(where: { $0.id == item.id }), current.state.terminal else { continue }
+            if let path = current.finalPath, deletableFileSize(current) != nil {
+                let original = URL(fileURLWithPath: path)
+                var result: NSURL?
+                do {
+                    try FileManager.default.trashItem(at: original, resultingItemURL: &result)
+                    if let result { trashed.append(TrashedFile(original: original, trash: result as URL)) }
+                } catch {
+                    notice = error.localizedDescription
+                    continue
+                }
+            }
+            kept.append(current)
+        }
+        let removed = remove(kept)
+        guard !removed.isEmpty || !trashed.isEmpty else { return }
+        registerRestore(removed, trashed: trashed, undoManager: undoManager)
+        let message: String
+        if trashed.isEmpty {
+            message = removed.count == 1
+                ? String(localized: "Removed “\(removed[0].displayName)” from the list.")
+                : String(localized: "Removed \(removed.count) downloads from the list.")
+        } else if trashed.count == 1 {
+            message = String(localized: "Moved “\(trashed[0].original.lastPathComponent)” to the Trash.")
+        } else {
+            message = String(localized: "Moved \(trashed.count) files to the Trash.")
+        }
+        post(message, actionTitle: String(localized: "Undo")) { [weak self] in self?.restore(removed, trashed: trashed) }
+    }
+
+    func clearFinished(undoManager: UndoManager?) {
+        removeFromList(userTransfers.filter { $0.state.terminal }, undoManager: undoManager)
+    }
+
+    private func remove(_ items: [Transfer]) -> [Transfer] {
+        var removed: [Transfer] = []
+        for item in items {
+            guard let current = transfers.first(where: { $0.id == item.id }), current.state.terminal else { continue }
+            removeHistory(current)
+            if !transfers.contains(where: { $0.id == current.id }) { removed.append(current) }
+        }
+        missingFiles.subtract(removed.map(\.id))
+        return removed
+    }
+
+    private func registerRestore(_ items: [Transfer], trashed: [TrashedFile], undoManager: UndoManager?) {
+        guard let undoManager else { return }
+        undoManager.registerUndo(withTarget: self) { model in
+            MainActor.assumeIsolated { model.restore(items, trashed: trashed) }
+        }
+        undoManager.setActionName(trashed.isEmpty ? String(localized: "Remove from List")
+                                                  : String(localized: "Move to Trash"))
+    }
+
+    /// Puts removed downloads back, and trashed files where they were. It runs
+    /// from the message's Undo button or from Edit > Undo; the second run does nothing.
+    func restore(_ items: [Transfer], trashed: [TrashedFile]) {
+        let manager = FileManager.default
+        for file in trashed where manager.fileExists(atPath: file.trash.path)
+            && !manager.fileExists(atPath: file.original.path) {
+            do { try manager.moveItem(at: file.trash, to: file.original) }
+            catch { notice = error.localizedDescription }
+        }
+        var restored = false
+        for item in items where !transfers.contains(where: { $0.id == item.id }) {
+            do {
+                try workspace.update(item)
+                transfers.append(item)
+                restored = true
+            } catch {
+                notice = String(localized: "Couldn’t save the download state. \(error.localizedDescription)")
+            }
+        }
+        if restored { transfers.sort { $0.createdAt > $1.createdAt } }
+        toasts.removeAll { $0.actionTitle != nil && $0.style == .info }
+        refreshMissingFiles()
+    }
+
+    // MARK: - Queue and schedule
+
+    /// Downloads waiting for a free slot, in the order they will start.
+    var queue: [Transfer] { QueueOrder.sorted(userTransfers.filter { $0.state == .queued }) }
+
+    /// Moves a waiting download in front of another, or to the end.
+    func moveInQueue(_ id: UUID, before target: UUID?) {
+        let current = queue
+        let ids = current.map(\.id)
+        let order = QueueOrder.move(id, before: target, in: ids)
+        guard order != ids, let index = order.firstIndex(of: id) else { return }
+        // Take the priority of the new neighbors, so the move is not undone by
+        // sorting high-priority downloads first.
+        let neighbor: UUID? = index + 1 < order.count ? order[index + 1] : (index > 0 ? order[index - 1] : nil)
+        let priority = current.first { $0.id == neighbor }?.priority
+        applyQueueOrder(order, current: current, priority: (id, priority))
+    }
+
+    /// Puts downloads at the front of the queue.
+    func startNext(_ items: [Transfer]) {
+        let current = queue
+        let ids = current.map(\.id).filter { id in items.contains { $0.id == id } }
+        guard !ids.isEmpty else { return }
+        let order = ids + current.map(\.id).filter { !ids.contains($0) }
+        let top = current.compactMap(\.priority).max()
+        for id in ids { applyPriority(id, top) }
+        applyQueueOrder(order, current: queue, priority: nil)
+    }
+
+    private func applyPriority(_ id: UUID, _ priority: Int?) {
+        guard var item = transfers.first(where: { $0.id == id }), item.priority != priority else { return }
+        item.priority = priority
+        save(item)
+    }
+
+    private func applyQueueOrder(_ order: [UUID], current: [Transfer], priority: (UUID, Int?)?) {
+        if let priority { applyPriority(priority.0, priority.1) }
+        let positions = QueueOrder.positions(for: order, current: current)
+        for (id, position) in positions {
+            guard var item = transfers.first(where: { $0.id == id }), item.queueOrder != position else { continue }
+            item.queueOrder = position
+            save(item)
+        }
+        startLoop()
+    }
+
+    /// Starts downloads later. Running downloads pause until then.
+    func schedule(_ items: [Transfer], at date: Date) {
+        for item in items {
+            guard let current = transfers.first(where: { $0.id == item.id }),
+                  current.state.running || current.state == .paused else { continue }
+            if current.state.running { change(current.id, to: .paused) }
+            guard var paused = transfers.first(where: { $0.id == item.id }), paused.state == .paused else { continue }
+            paused.startAt = date
+            save(paused)
+        }
+        armScheduler()
+        refreshWake()
+    }
+
+    private func armScheduler() {
+        scheduler?.cancel()
+        scheduler = nil
+        guard let next = transfers.compactMap({ $0.isScheduled ? $0.startAt : nil }).min() else { return }
+        scheduler = Task { [weak self] in
+            // Check at least once a minute, so a changed clock or a Mac that
+            // slept through the start time still starts the download.
+            try? await Task.sleep(for: .seconds(min(max(next.timeIntervalSinceNow, 0), 60)))
+            guard !Task.isCancelled else { return }
+            self?.startDueDownloads()
+        }
+    }
+
+    private func startDueDownloads() {
+        let now = Date()
+        for item in transfers where item.isScheduled && (item.startAt ?? now) <= now {
+            resume(item)
+        }
+        armScheduler()
+    }
+
     func add(_ text: String) throws {
-        guard lockDescriptor >= 0, let url = URL(string: text.trimmingCharacters(in: .whitespacesAndNewlines)),
+        guard let url = URL(string: text.trimmingCharacters(in: .whitespacesAndNewlines)),
               Transfer.supports(url) else { throw TransferError.invalidURL }
+        try add([url])
+    }
+
+    enum StartOption: Equatable { case now, paused, at(Date) }
+
+    /// Adds links typed or pasted by the user. `folder` overrides the default
+    /// and per-type folders.
+    @discardableResult
+    func add(_ urls: [URL], folder: String? = nil, start: StartOption = .now) throws -> [UUID] {
+        let ids = try urls.map { try enqueue($0, name: nil, folder: folder, start: start) }
+        if let folder {
+            let recent = [folder] + recentFolders.filter { $0 != folder }
+            UserDefaults.standard.set(Array(recent.prefix(5)), forKey: "recentFolders")
+        }
+        armScheduler()
+        startLoop()
+        return ids
+    }
+
+    private func enqueue(_ url: URL, name: String?, folder: String?, start: StartOption) throws -> UUID {
+        guard lockDescriptor >= 0 else { throw TransferError.engineUnavailable }
         var transfer = try Transfer(url: url)
-        transfer.destinationPath = defaultFolder
+        if let name { transfer.name = Transfer.safeName(name) }
+        transfer.destinationPath = folder ?? self.folder(forName: transfer.name)
         transfer.existingFilePolicy = existingFilePolicy
+        switch start {
+        case .now: break
+        case .paused: transfer.state = .paused
+        case .at(let date):
+            transfer.state = .paused
+            transfer.startAt = date
+        }
         try workspace.update(transfer)
         transfers.insert(transfer, at: 0)
-        startLoop()
+        return transfer.id
+    }
+
+    /// The folder for a new file: the folder chosen for its kind, or the default.
+    func folder(forName name: String) -> String {
+        guard let category = FileCategory(fileName: name), let path = typeFolders[category],
+              path.hasPrefix("/") else { return defaultFolder }
+        return path
     }
 
     func addLinks(_ text: String) throws {
@@ -461,7 +838,14 @@ final class DownloadModel {
     }
 
     func pause(_ transfer: Transfer) { change(transfer.id, to: .paused) }
-    func resume(_ transfer: Transfer) { change(transfer.id, to: .queued) }
+    func resume(_ transfer: Transfer) {
+        if var item = transfers.first(where: { $0.id == transfer.id }), item.startAt != nil {
+            item.startAt = nil
+            save(item)
+            armScheduler()
+        }
+        change(transfer.id, to: .queued)
+    }
     func cancel(_ transfer: Transfer) {
         guard change(transfer.id, to: .canceled) else { return }
         if confirmation?.id == transfer.id {
@@ -557,15 +941,15 @@ final class DownloadModel {
         Task { try? await engine.prioritize(id, first: priority > 0) }
     }
 
-    func delete(_ ids: Set<UUID>, files: Bool) async {
+    func delete(_ ids: Set<UUID>, files: Bool, undoManager: UndoManager? = nil) async {
         for id in ids {
             guard let item = transfers.first(where: { $0.id == id }) else { continue }
             if !item.state.terminal { cancel(item) }
             await engine.remove(id)
-            guard let current = transfers.first(where: { $0.id == id }) else { continue }
-            if files && deletableFileSize(current) != nil { trash(current) }
-            else { removeHistory(current) }
         }
+        let items = transfers.filter { ids.contains($0.id) }
+        if files { moveToTrash(items, undoManager: undoManager) }
+        else { removeFromList(items, undoManager: undoManager) }
     }
 
     func deletableFileSize(_ transfer: Transfer) -> Int64? {
@@ -577,18 +961,51 @@ final class DownloadModel {
     }
 
     func reveal(_ transfer: Transfer) {
-        if let path = transfer.finalPath {
+        reveal([transfer])
+    }
+
+    func reveal(_ items: [Transfer]) {
+        var files: [URL] = []
+        for item in items {
+            guard let path = item.finalPath else { continue }
             guard FileManager.default.fileExists(atPath: path) else {
-                notice = String(localized: "The original downloaded file is no longer at this location.")
-                return
+                reportMissing(item)
+                continue
             }
-            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+            files.append(URL(fileURLWithPath: path))
         }
+        if !files.isEmpty { NSWorkspace.shared.activateFileViewerSelecting(files) }
     }
 
     func openFile(_ transfer: Transfer) {
-        if let path = transfer.finalPath, !NSWorkspace.shared.open(URL(fileURLWithPath: path)) {
+        guard let path = transfer.finalPath else { return }
+        guard FileManager.default.fileExists(atPath: path) else {
+            reportMissing(transfer)
+            return
+        }
+        if !NSWorkspace.shared.open(URL(fileURLWithPath: path)) {
             notice = String(localized: "The downloaded file could not be opened.")
+        }
+    }
+
+    func openFile(_ transfer: Transfer, with application: URL) {
+        guard let path = transfer.finalPath, FileManager.default.fileExists(atPath: path) else {
+            reportMissing(transfer)
+            return
+        }
+        NSWorkspace.shared.open([URL(fileURLWithPath: path)], withApplicationAt: application,
+                                configuration: NSWorkspace.OpenConfiguration(), completionHandler: nil)
+    }
+
+    private func reportMissing(_ transfer: Transfer) {
+        missingFiles.insert(transfer.id)
+        let message = String(localized: "“\(transfer.displayName)” is no longer where VeloDrop saved it.")
+        if canDownloadAgain(transfer) {
+            post(message, style: .warning, actionTitle: String(localized: "Download Again")) { [weak self] in
+                self?.downloadAgain([transfer])
+            }
+        } else {
+            post(message, style: .warning)
         }
     }
 
@@ -598,25 +1015,6 @@ final class DownloadModel {
             try workspace.removeHistory(item)
             try? FileManager.default.removeItem(at: workspace.stage(item.id))
             transfers.removeAll { $0.id == item.id }
-        } catch {
-            notice = error.localizedDescription
-        }
-    }
-
-    private func trash(_ transfer: Transfer) {
-        guard transfer.state == .completed, let path = transfer.finalPath else { return }
-        let url = URL(fileURLWithPath: path)
-        if !FileManager.default.fileExists(atPath: path) {
-            removeHistory(transfer)
-            return
-        }
-        guard workspace.ownsPublishedFile(url, id: transfer.id) else {
-            notice = String(localized: "The original downloaded file is no longer at this location.")
-            return
-        }
-        do {
-            try FileManager.default.trashItem(at: url, resultingItemURL: nil)
-            removeHistory(transfer)
         } catch {
             notice = error.localizedDescription
         }
@@ -635,7 +1033,7 @@ final class DownloadModel {
     @discardableResult
     private func change(_ id: UUID, to state: TransferState, message: String? = nil) -> Bool {
         guard var item = transfers.first(where: { $0.id == id }) else { return false }
-        if state == .queued, item.url == nil { return false }
+        if state == .queued, item.url == nil || (item.state.terminal && item.state != .failed) { return false }
         if state == .paused, !item.state.running { return false }
         if state == .canceled, item.state.terminal { return false }
         if state == .failed || state == .handedToBrowser, item.state.terminal { return false }
@@ -644,6 +1042,7 @@ final class DownloadModel {
         item.speed = 0
         item.connections = 0
         item.finishedAt = state.terminal ? Date() : nil
+        if state.terminal || state == .queued { item.startAt = nil }
         if state.terminal {
             browserHeaders.removeValue(forKey: id)
             pieceMaps.removeValue(forKey: id)
@@ -651,7 +1050,10 @@ final class DownloadModel {
             inspected.remove(id)
             singleConnectionRetries.remove(id)
         }
-        if state == .canceled || state == .handedToBrowser || (state == .failed && item.fromBrowser) { item.url = nil }
+        // Browser links can carry one-time tokens, so they are not kept. Links the
+        // user added stay, so a finished or canceled download can be downloaded again.
+        if item.fromBrowser && (state == .canceled || state == .handedToBrowser || state == .failed) { item.url = nil }
+        if state == .handedToBrowser { item.url = nil }
         guard save(item) else { return false }
         startLoop()
         return true
@@ -686,7 +1088,7 @@ final class DownloadModel {
                     try? FileManager.default.removeItem(at: path)
                     continue
                 }
-                transfer.destinationPath = defaultFolder
+                transfer.destinationPath = isTest ? defaultFolder : folder(forName: transfer.name)
                 transfer.existingFilePolicy = existingFilePolicy
                 if !isTest && confirmBrowserDownloads && transfer.fromBrowser {
                     transfer.state = .awaitingConfirmation
@@ -714,7 +1116,7 @@ final class DownloadModel {
             var accepted = true
             for var transfer in submission.transfers where workspace.status(transfer.id) == nil {
                 transfer.submittedFromTerminal = true
-                transfer.destinationPath = transfer.destinationPath ?? defaultFolder
+                transfer.destinationPath = transfer.destinationPath ?? folder(forName: transfer.name)
                 transfer.existingFilePolicy = .rename
                 if !save(transfer) { accepted = false }
             }
@@ -758,8 +1160,8 @@ final class DownloadModel {
         loop = Task { [weak self] in
             guard let self else { return }
             await self.run()
-            self.holdWake(false)
             self.loop = nil
+            self.refreshWake()
         }
     }
 
@@ -790,7 +1192,7 @@ final class DownloadModel {
             }
             do {
                 try await engine.start()
-                try await engine.configureGlobal(concurrent: simultaneousDownloads, speed: bandwidthLimit)
+                try await engine.configureGlobal(concurrent: simultaneousDownloads, speed: effectiveBandwidthLimit)
                 for item in transfers where engine.attached.contains(item.id) && !item.state.terminal {
                     try await engine.configure(item.id, connections: effectiveConnections(item),
                                                resume: item.state.running)
@@ -803,10 +1205,15 @@ final class DownloadModel {
                         try await engine.pause(item.id)
                     }
                 }
-                for item in running.sorted(by: {
-                    if ($0.priority ?? 0) != ($1.priority ?? 0) { return ($0.priority ?? 0) > ($1.priority ?? 0) }
-                    return $0.createdAt < $1.createdAt
-                }) {
+                let ordered = QueueOrder.sorted(running)
+                // aria2 keeps its own waiting list. Put it in VeloDrop's queue order
+                // whenever the user reorders the queue.
+                let waiting = ordered.map(\.id).filter { statuses[$0]?.status == "waiting" }
+                if waiting != appliedQueue {
+                    for (index, id) in waiting.enumerated() { try? await engine.position(id, at: index) }
+                    appliedQueue = waiting
+                }
+                for item in ordered {
                     guard let current = transfers.first(where: { $0.id == item.id }), current.state.running else { continue }
                     if let status = statuses[item.id] {
                         if status.status == "paused" {
@@ -838,7 +1245,7 @@ final class DownloadModel {
                 }
             }
 
-            holdWake(transfers.contains { $0.state.running })
+            refreshWake()
             if Date().timeIntervalSince(lastHeartbeat) >= 5 {
                 lastHeartbeat = Date()
                 for item in transfers where !item.state.terminal && item.fromBrowser {
@@ -858,10 +1265,12 @@ final class DownloadModel {
             completed.received = Int64(size)
             completed.total = Int64(size)
         }
-        completed.url = nil
+        if completed.fromBrowser { completed.url = nil }
         completed.speed = 0
         completed.connections = 0
         completed.finishedAt = Date()
+        completed.startAt = nil
+        missingFiles.remove(completed.id)
         if UserDefaults.standard.bool(forKey: "playCompletionSound") { NSSound(named: "Glass")?.play() }
         browserHeaders.removeValue(forKey: completed.id)
         pieceMaps.removeValue(forKey: completed.id)

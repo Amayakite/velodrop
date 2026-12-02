@@ -42,6 +42,12 @@ public struct Transfer: Codable, Identifiable, Equatable, Sendable {
     public var priority: Int?
     public var speedLimit: Int64?
     public var finishedAt: Date?
+    /// Position in the download queue. Nil means the order the download was added.
+    public var queueOrder: Double?
+    /// When a scheduled download starts. Scheduled downloads wait in the paused state.
+    public var startAt: Date?
+
+    public var isScheduled: Bool { state == .paused && startAt != nil }
 
     public var displayName: String {
         finalPath.map { URL(fileURLWithPath: $0).lastPathComponent } ?? name
@@ -72,8 +78,13 @@ public struct Transfer: Codable, Identifiable, Equatable, Sendable {
     }
 
     public init(url: URL) throws {
-        let name = url.lastPathComponent.isEmpty ? (url.host ?? "Download") : url.lastPathComponent
-        try self.init(url: url, name: name, fromBrowser: false)
+        try self.init(url: url, name: Self.suggestedName(for: url), fromBrowser: false)
+    }
+
+    /// The file name VeloDrop uses for a link until the server suggests another.
+    public static func suggestedName(for url: URL) -> String {
+        let last = url.lastPathComponent
+        return safeName(last.isEmpty || last == "/" ? (url.host ?? "Download") : last)
     }
 
     public var fraction: Double? {

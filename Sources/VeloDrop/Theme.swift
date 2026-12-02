@@ -1,4 +1,5 @@
 import AppKit
+import QuickLookThumbnailing
 import SwiftUI
 import UniformTypeIdentifiers
 import VeloCore
@@ -111,6 +112,9 @@ struct BrandMark: View {
 struct FileIconTile: View {
     let transfer: Transfer
     var size: CGFloat = 40
+    /// Dims the tile when the downloaded file is no longer on disk.
+    var missing = false
+    @State private var thumbnail: NSImage?
 
     private var type: UTType? {
         UTType(filenameExtension: (transfer.displayName as NSString).pathExtension)
@@ -127,32 +131,99 @@ struct FileIconTile: View {
         return VD.accent
     }
 
+    /// Finished pictures, videos, and documents show their content.
+    private var thumbnailPath: String? {
+        guard transfer.state == .completed, !missing, let path = transfer.finalPath,
+              let category = FileCategory(fileName: path), category != .archive, category != .audio else { return nil }
+        return path
+    }
+
+    private var badge: (symbol: String, tint: Color)? {
+        if missing { return ("questionmark", VD.orange) }
+        if transfer.isScheduled { return ("clock.fill", VD.purple) }
+        return transfer.state.badgeSymbol.map { ($0, transfer.state.tint) }
+    }
+
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
-            RoundedRectangle(cornerRadius: size * 0.27, style: .continuous)
-                .fill(tint.opacity(0.10))
-                .overlay(
-                    RoundedRectangle(cornerRadius: size * 0.27, style: .continuous)
-                        .strokeBorder(tint.opacity(0.14), lineWidth: 0.8)
-                )
-                .frame(width: size, height: size)
-                .overlay {
-                    Image(nsImage: NSWorkspace.shared.icon(for: type ?? .data))
-                        .resizable()
-                        .frame(width: size * 0.60, height: size * 0.60)
-                }
-            if let symbol = transfer.state.badgeSymbol {
-                Image(systemName: symbol)
+            if let thumbnail {
+                Image(nsImage: thumbnail)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+                    .frame(width: size, height: size)
+                    .clipShape(RoundedRectangle(cornerRadius: size * 0.27, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: size * 0.27, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.8)
+                    )
+                    .transition(.opacity)
+            } else {
+                RoundedRectangle(cornerRadius: size * 0.27, style: .continuous)
+                    .fill(tint.opacity(0.10))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: size * 0.27, style: .continuous)
+                            .strokeBorder(tint.opacity(0.14), lineWidth: 0.8)
+                    )
+                    .frame(width: size, height: size)
+                    .overlay {
+                        Image(nsImage: NSWorkspace.shared.icon(for: type ?? .data))
+                            .resizable()
+                            .frame(width: size * 0.60, height: size * 0.60)
+                    }
+            }
+            if let badge {
+                Image(systemName: badge.symbol)
                     .font(.system(size: size * 0.185, weight: .bold))
                     .foregroundStyle(.white)
                     .frame(width: size * 0.37, height: size * 0.37)
-                    .background(transfer.state.tint, in: Circle())
+                    .background(badge.tint, in: Circle())
                     .overlay(Circle().stroke(Color(nsColor: .windowBackgroundColor), lineWidth: size * 0.05))
                     .offset(x: size * 0.04, y: size * 0.04)
             }
         }
         .frame(width: size, height: size)
+        .opacity(missing ? 0.55 : 1)
+        .task(id: thumbnailPath) {
+            guard let path = thumbnailPath else {
+                thumbnail = nil
+                return
+            }
+            let image = await Thumbnails.shared.image(for: path, side: max(size, 40))
+            withAnimation(.easeOut(duration: 0.18)) { thumbnail = image }
+        }
         .accessibilityHidden(true)
+    }
+}
+
+/// Quick Look thumbnails of downloaded files, kept in memory.
+@MainActor
+final class Thumbnails {
+    static let shared = Thumbnails()
+    private let cache = NSCache<NSString, NSImage>()
+    private var unavailable = Set<String>()
+
+    init() { cache.countLimit = 400 }
+
+    func image(for path: String, side: CGFloat) async -> NSImage? {
+        let url = URL(fileURLWithPath: path)
+        let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+        // Thumbnails are made in two sizes, so zooming the list does not make
+        // a new one for every step.
+        let pixels: CGFloat = side > 56 ? 128 : 64
+        let key = "\(path)|\(modified?.timeIntervalSince1970 ?? 0)|\(Int(pixels))"
+        if let image = cache.object(forKey: key as NSString) { return image }
+        guard !unavailable.contains(key), modified != nil else { return nil }
+        let request = QLThumbnailGenerator.Request(fileAt: url, size: CGSize(width: pixels, height: pixels),
+                                                   scale: NSScreen.main?.backingScaleFactor ?? 2,
+                                                   representationTypes: .thumbnail)
+        do {
+            let image = try await QLThumbnailGenerator.shared.generateBestRepresentation(for: request).nsImage
+            cache.setObject(image, forKey: key as NSString)
+            return image
+        } catch {
+            unavailable.insert(key)
+            return nil
+        }
     }
 }
 
@@ -389,6 +460,10 @@ struct SpeedSparkline: View {
 
 struct PlainTextEditor: NSViewRepresentable {
     @Binding var text: String
+    /// Puts the insertion point in the editor when it appears.
+    var focusOnAppear = false
+    /// Selects prefilled text, so typing or pasting replaces it.
+    var selectAllOnAppear = false
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -414,6 +489,13 @@ struct PlainTextEditor: NSViewRepresentable {
         textView.isAutomaticSpellingCorrectionEnabled = false
         textView.delegate = context.coordinator
         textView.string = text
+        if focusOnAppear || selectAllOnAppear {
+            let selectAll = selectAllOnAppear
+            DispatchQueue.main.async {
+                textView.window?.makeFirstResponder(textView)
+                if selectAll { textView.selectAll(nil) }
+            }
+        }
         return scroll
     }
 
@@ -480,6 +562,21 @@ enum Format {
         formatter.locale = appLocale
         formatter.dateStyle = .none
         formatter.timeStyle = .medium
+        return formatter.string(from: date)
+    }
+
+    /// When a scheduled download starts: a time today, otherwise a relative
+    /// day such as "Tomorrow" with the time.
+    static func startTime(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = appLocale
+        formatter.timeStyle = .short
+        if Calendar.current.isDateInToday(date) {
+            formatter.dateStyle = .none
+        } else {
+            formatter.dateStyle = .short
+            formatter.doesRelativeDateFormatting = true
+        }
         return formatter.string(from: date)
     }
 

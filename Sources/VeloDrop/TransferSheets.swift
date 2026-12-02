@@ -17,6 +17,7 @@ struct DownloadConfirmationView: View {
     @FocusState private var filenameFocused: Bool
     @State private var showingOptions = false
     @State private var later = false
+    @State private var rememberSite = false
     @State private var filePolicy: ExistingFilePolicy
 
     init(transfer: Transfer, model: DownloadModel) {
@@ -34,10 +35,17 @@ struct DownloadConfirmationView: View {
             Divider().overlay(VD.hairline)
             VStack(alignment: .leading, spacing: 12) {
                 destinationCard
-                HStack {
+                HStack(spacing: 14) {
                     Toggle("Download later", isOn: $later)
                         .toggleStyle(.checkbox)
                         .font(.system(size: 11.5))
+                    if let site {
+                        Toggle("Remember my choice for \(site)", isOn: $rememberSite)
+                            .toggleStyle(.checkbox)
+                            .font(.system(size: 11.5))
+                            .lineLimit(1)
+                            .help("VeloDrop or the browser will download from this site from now on, without asking. You can change this in Settings > Browsers.")
+                    }
                     Spacer()
                     Button {
                         showingOptions.toggle()
@@ -91,6 +99,14 @@ struct DownloadConfirmationView: View {
         .interactiveDismissDisabled()
     }
 
+    /// The site a remembered choice applies to. Local test servers have none.
+    private var site: String? { model.siteKey(transfer) }
+
+    private func remember(_ mode: SiteMode) {
+        guard rememberSite, let site else { return }
+        model.setSiteRule(host: site, mode: mode)
+    }
+
     private var waitingCount: Int {
         model.transfers.filter { $0.state == .awaitingConfirmation }.count
     }
@@ -139,37 +155,57 @@ struct DownloadConfirmationView: View {
     }
 
     private var destinationCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Image(systemName: "folder.fill")
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(VD.accent)
-                Text("Save files to")
-                    .font(.system(size: 11, weight: .semibold))
-                Spacer()
-                if !model.recentFolders.isEmpty {
-                    Menu("Recent Folders") {
-                        ForEach(model.recentFolders, id: \.self) { path in
-                            Button(path) { directory = URL(fileURLWithPath: path) }
-                        }
-                    }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 10) {
+                Image(nsImage: NSWorkspace.shared.icon(forFile: directory.path))
+                    .resizable()
+                    .frame(width: 32, height: 32)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Save files to")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                    Text(FileManager.default.displayName(atPath: directory.path))
+                        .font(.system(size: 13, weight: .semibold))
+                        .lineLimit(1)
+                    Text(directory.deletingLastPathComponent().path(percentEncoded: false))
+                        .font(.system(size: 10))
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
                 }
-                Button("Choose Folder…") { choosingFolder = true }
-                    .buttonStyle(VDSecondaryButtonStyle(compact: true))
+                .help(directory.path(percentEncoded: false))
+                Spacer()
+                Menu {
+                    let recent = [model.folder(forName: filename), model.defaultFolder] + model.recentFolders
+                    ForEach(Array(NSOrderedSet(array: recent).compactMap { $0 as? String }), id: \.self) { path in
+                        Button {
+                            directory = URL(fileURLWithPath: path)
+                        } label: {
+                            Label {
+                                Text(FolderMenu.displayName(path))
+                            } icon: {
+                                Image(nsImage: FolderMenu.icon(path))
+                            }
+                        }
+                        .help(path)
+                    }
+                    Divider()
+                    Button("Choose Folder…") { choosingFolder = true }
+                } label: {
+                    Text("Change…")
+                        .font(.system(size: 11.5, weight: .medium))
+                } primaryAction: {
+                    choosingFolder = true
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help("Click to choose a folder. Use the arrow for recent folders.")
             }
-            Text(directory.path(percentEncoded: false))
-                .font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
             if let free = freeSpace {
                 let tight = transfer.total > 0 && free < transfer.total
-                Label(tight ? "Not enough space: \(Format.bytes(free)) available"
-                            : "\(Format.bytes(free)) available", systemImage: tight ? "exclamationmark.triangle.fill" : "internaldrive")
+                let space: LocalizedStringKey = tight ? "Not enough space: \(Format.bytes(free)) available"
+                                                      : "\(Format.bytes(free)) available"
+                Label(space, systemImage: tight ? "exclamationmark.triangle.fill" : "internaldrive")
                     .font(.system(size: 11))
                     .foregroundStyle(tight ? VD.orange : .secondary)
             }
@@ -234,6 +270,7 @@ struct DownloadConfirmationView: View {
                 .keyboardShortcut(.cancelAction)
             Spacer()
             Button {
+                remember(.browser)
                 model.useBrowser(transfer)
             } label: {
                 if let browser = transfer.sourceBrowser { Text("Use \(browser.name) to Download") }
@@ -243,6 +280,7 @@ struct DownloadConfirmationView: View {
                 .keyboardShortcut("b", modifiers: .command)
                 .help("⌘B")
             Button("Use VeloDrop") {
+                remember(.velodrop)
                 model.confirm(transfer, into: directory, connections: connections,
                               name: filename, later: later, filePolicy: filePolicy)
             }
@@ -400,6 +438,7 @@ struct DownloadProgressView: View {
                             .font(.system(size: 10.5))
                             .foregroundStyle(VD.red)
                             .fixedSize(horizontal: false, vertical: true)
+                        FailureActions(transfer: item, model: model)
                     }
                     locationCard(item)
                 }
@@ -449,9 +488,15 @@ struct DownloadProgressView: View {
             Spacer()
             if item.state == .completed, let path = item.finalPath,
                !FileManager.default.fileExists(atPath: path) {
-                Label("File moved or deleted", systemImage: "exclamationmark.triangle")
-                    .font(.system(size: 10))
-                    .foregroundStyle(VD.orange)
+                VStack(alignment: .trailing, spacing: 6) {
+                    Label("File moved or deleted", systemImage: "exclamationmark.triangle")
+                        .font(.system(size: 10))
+                        .foregroundStyle(VD.orange)
+                    if model.canDownloadAgain(item) {
+                        Button("Download Again") { model.downloadAgain([item]) }
+                            .buttonStyle(VDSecondaryButtonStyle(compact: true))
+                    }
+                }
             }
         }
         .padding(18)
