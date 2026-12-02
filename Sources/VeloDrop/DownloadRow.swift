@@ -239,7 +239,7 @@ struct DownloadRow: View {
                 .background(hovering ? Color.primary.opacity(0.06) : .clear,
                             in: RoundedRectangle(cornerRadius: 5, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.vdPlain)
         .help(help)
         .accessibilityLabel(Text(help))
     }
@@ -270,7 +270,7 @@ struct DownloadRow: View {
     private var selectionGesture: some Gesture {
         TapGesture().modifiers(.command).onEnded { select(.command) }
             .exclusively(before: TapGesture().modifiers(.shift).onEnded { select(.shift) })
-            .exclusively(before: TapGesture(count: 2).onEnded { controller.open([transfer]) })
+            .exclusively(before: TapGesture(count: 2).onEnded { controller.doubleClick(transfer) })
             .exclusively(before: TapGesture().onEnded { select([]) })
     }
 }

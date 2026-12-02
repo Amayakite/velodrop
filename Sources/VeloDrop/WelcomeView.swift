@@ -22,7 +22,7 @@ struct WelcomeView: View {
                 }
                 Spacer()
                 Button("Set Up Later", action: done)
-                    .buttonStyle(.plain)
+                    .buttonStyle(.vdPlain)
                     .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(.secondary)
             }

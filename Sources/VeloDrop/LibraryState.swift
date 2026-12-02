@@ -153,6 +153,24 @@ private struct ZoomFont: ViewModifier {
     }
 }
 
+/// What double-clicking a finished download does.
+enum DoubleClickAction: String, CaseIterable, Identifiable {
+    case open, reveal, quickLook
+    var id: Self { self }
+
+    static var current: DoubleClickAction {
+        DoubleClickAction(rawValue: UserDefaults.standard.string(forKey: "doubleClickAction") ?? "") ?? .open
+    }
+
+    var title: LocalizedStringKey {
+        switch self {
+        case .open: "Open the File"
+        case .reveal: "Show in Finder"
+        case .quickLook: "Quick Look"
+        }
+    }
+}
+
 // MARK: - Window state
 
 /// State of the downloads window that menu commands and gestures also change.
@@ -170,7 +188,8 @@ final class LibraryState {
     private(set) var zoomBadge = false
     var quickLookURL: URL?
     var quickLookItems: [URL] = []
-    var focusSearch = 0
+    /// Bumped to move keyboard focus from the toolbar's search field to the list.
+    var focusList = 0
     var add: AddRequest?
     var deletion: DeletionRequest?
     var scheduling: ScheduleRequest?
@@ -183,6 +202,11 @@ final class LibraryState {
     @ObservationIgnored var visibleIDs: [UUID] = []
     @ObservationIgnored var canDockInspector = true
     @ObservationIgnored private var badgeTask: Task<Void, Never>?
+
+    /// Window widths at which the side panes fit beside the list.
+    static let inspectorWidth: CGFloat = 940
+    static let sidebarWidth: CGFloat = 980
+    static let bothPanesWidth: CGFloat = 1240
 
     init() {
         let defaults = UserDefaults.standard
@@ -258,6 +282,7 @@ final class LibraryController {
     let library: LibraryState
     var openProgress: (UUID) -> Void = { _ in }
     var showWindow: () -> Void = {}
+    var focusSearchField: () -> Void = {}
     weak var window: NSWindow?
 
     init(model: DownloadModel, library: LibraryState) {
@@ -309,6 +334,19 @@ final class LibraryController {
             case .completed: model.openFile(item)
             default: openProgress(item.id)
             }
+        }
+    }
+
+    /// Double-clicking a finished download does what Settings says; other
+    /// downloads always open their progress window.
+    func doubleClick(_ item: Transfer) {
+        guard item.state == .completed, !model.isMissing(item) else { return open([item]) }
+        switch DoubleClickAction.current {
+        case .open: open([item])
+        case .reveal: reveal([item])
+        case .quickLook:
+            model.selectedDownloads = [item.id]
+            toggleQuickLook([item])
         }
     }
 
@@ -465,7 +503,21 @@ final class LibraryController {
 
     func find() {
         showWindow()
-        library.focusSearch += 1
+        focusSearchField()
+    }
+
+    func setSearch(_ value: String) {
+        guard library.search != value else { return }
+        library.search = value
+        model.selectedDownloads.removeAll()
+    }
+
+    /// Leaves the search field for the list, selecting the first result if asked.
+    func focusList(selectFirst: Bool) {
+        if selectFirst, model.selectedDownloads.isEmpty, let first = library.visibleIDs.first {
+            model.selectedDownloads = [first]
+        }
+        library.focusList += 1
     }
 
     func show(_ scope: DownloadScope) {
@@ -473,16 +525,43 @@ final class LibraryController {
         library.setScope(scope, model: model)
     }
 
+    /// Showing a pane in a narrow window widens the window to make room, as
+    /// Finder and Xcode do, instead of quietly doing nothing.
     func toggleSidebar() {
-        withAnimation(.snappy(duration: 0.22)) { library.sidebar.toggle() }
+        let showing = !library.sidebar
+        if showing {
+            let needed = library.inspector && library.canDockInspector ? LibraryState.bothPanesWidth : LibraryState.sidebarWidth
+            widenWindow(to: needed)
+        }
+        withAnimation(.snappy(duration: 0.22)) { library.sidebar = showing }
     }
 
     func toggleInspector() {
-        if library.canDockInspector {
-            withAnimation(.snappy(duration: 0.22)) { library.inspector.toggle() }
+        if library.inspector && library.canDockInspector {
+            withAnimation(.snappy(duration: 0.22)) { library.inspector = false }
+        } else if library.canDockInspector || widenWindow(to: LibraryState.inspectorWidth) {
+            withAnimation(.snappy(duration: 0.22)) { library.inspector = true }
         } else {
+            // The screen is too small for the panel beside the list.
             library.compactInspector.toggle()
         }
+    }
+
+    /// Returns false if the screen cannot fit the width.
+    @discardableResult
+    private func widenWindow(to width: CGFloat) -> Bool {
+        guard let window, let screen = window.screen ?? NSScreen.main else { return false }
+        let content = window.contentRect(forFrameRect: window.frame)
+        guard content.width < width else { return true }
+        let visible = screen.visibleFrame
+        var frame = window.frame
+        frame.size.width += width - content.width
+        guard frame.width <= visible.width else { return false }
+        if frame.maxX > visible.maxX { frame.origin.x = visible.maxX - frame.width }
+        if frame.minX < visible.minX { frame.origin.x = visible.minX }
+        window.setFrame(frame, display: true, animate: true)
+        library.canDockInspector = true
+        return true
     }
 
     func zoomIn() { library.setZoom(ZoomLevel.larger(than: library.zoom)) }

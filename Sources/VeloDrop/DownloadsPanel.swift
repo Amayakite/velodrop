@@ -14,7 +14,6 @@ struct DownloadsPanel: View {
     @State private var anchor: UUID?
     @State private var samples: [Double] = Array(repeating: 0, count: 44)
     @FocusState private var listFocused: Bool
-    @FocusState private var searchFocused: Bool
 
     private let ticker = Timer.publish(every: 0.8, on: .main, in: .common).autoconnect()
 
@@ -102,7 +101,8 @@ struct DownloadsPanel: View {
         .onChange(of: library.quickLookURL) { _, url in controller.followQuickLook(url) }
         .onChange(of: model.userTransfers.map(\.id)) { _, ids in model.selectedDownloads.formIntersection(ids) }
         .onChange(of: items.map(\.id), initial: true) { _, ids in library.visibleIDs = ids }
-        .onChange(of: library.focusSearch) { searchFocused = true }
+        .onChange(of: library.focusList) { listFocused = true }
+        .onChange(of: library.search) { anchor = nil }
         .onReceive(ticker) { _ in
             samples.append(Double(model.rate))
             if samples.count > 44 { samples.removeFirst(samples.count - 44) }
@@ -128,16 +128,11 @@ struct DownloadsPanel: View {
 
     private func layout(items: [Transfer], proxy: ScrollViewProxy) -> some View {
         GeometryReader { geometry in
-            // The top bar lives in the title bar. Its height comes from the
-            // window's unified toolbar, which also centers the window buttons.
-            let titlebarHeight = max(geometry.safeAreaInsets.top, 40)
-            let canDockInspector = geometry.size.width >= 940
+            let canDockInspector = geometry.size.width >= LibraryState.inspectorWidth
             let showsInspector = library.inspector && canDockInspector
-            let canDockSidebar = geometry.size.width >= (showsInspector ? 1240 : 980)
+            let canDockSidebar = geometry.size.width >= (showsInspector ? LibraryState.bothPanesWidth : LibraryState.sidebarWidth)
             let showRates = items.contains { $0.state == .downloading }
             VStack(spacing: 0) {
-                topBar(canDockSidebar: canDockSidebar, height: titlebarHeight)
-                Divider().overlay(VD.hairline)
                 HStack(spacing: 0) {
                     if library.sidebar && canDockSidebar {
                         DownloadSidebar(model: model, library: library, monthStats: monthStats)
@@ -158,89 +153,8 @@ struct DownloadsPanel: View {
                 Divider().overlay(VD.hairline)
                 statusBar
             }
-            .ignoresSafeArea(.container, edges: .top)
             .onChange(of: canDockInspector, initial: true) { _, value in library.canDockInspector = value }
         }
-    }
-
-    // MARK: - Top bar
-
-    private func topBar(canDockSidebar: Bool, height: CGFloat) -> some View {
-        HStack(spacing: 12) {
-            if canDockSidebar {
-                VDIconButton(symbol: "sidebar.left", help: "Toggle Sidebar (⌃⌘S)") { controller.toggleSidebar() }
-            }
-            BrandMark(size: 26)
-            Text("VeloDrop")
-                .font(.system(size: 15, weight: .semibold))
-            Spacer(minLength: 8)
-            searchField
-            Button {
-                controller.newDownload()
-            } label: {
-                Label("New Download", systemImage: "plus")
-            }
-            .buttonStyle(VDPrimaryButtonStyle())
-            .help("New Download (⌘N)")
-            VDIconButton(symbol: "gearshape", help: "Settings", action: openPreferences)
-        }
-        // Leave room for the close, minimize, and zoom buttons.
-        .padding(.leading, 80)
-        .padding(.trailing, 14)
-        .frame(height: height)
-        .background {
-            ZStack {
-                Color(nsColor: .windowBackgroundColor)
-                WindowDragArea()
-            }
-        }
-    }
-
-    private var searchField: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.secondary)
-            TextField("Search Downloads", text: Binding(get: { library.search }, set: setSearch))
-                .textFieldStyle(.plain)
-                .font(.system(size: 12))
-                .focused($searchFocused)
-                .onKeyPress(.escape) {
-                    // Escape clears the search, then returns to the list.
-                    if library.search.isEmpty { listFocused = true } else { setSearch("") }
-                    return .handled
-                }
-                .onKeyPress(.downArrow) {
-                    listFocused = true
-                    moveSelection(1, extend: false, in: visible)
-                    return .handled
-                }
-            if !library.search.isEmpty {
-                Button {
-                    setSearch("")
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.tertiary)
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(.horizontal, 9)
-        .frame(width: 220, height: 28)
-        .vdGlass(cornerRadius: 7, fallback: Color.primary.opacity(0.05))
-        .overlay(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .strokeBorder(searchFocused ? VD.accent.opacity(0.6) : VD.hairline, lineWidth: searchFocused ? 1.2 : 0.8)
-        )
-        .help("Search Downloads (⌘F)")
-    }
-
-    private func setSearch(_ value: String) {
-        guard library.search != value else { return }
-        library.search = value
-        model.selectedDownloads.removeAll()
-        anchor = nil
     }
 
     // MARK: - Content
@@ -335,7 +249,7 @@ struct DownloadsPanel: View {
                         .frame(height: 25)
                         .background(VD.red.opacity(0.09), in: RoundedRectangle(cornerRadius: 7))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.vdPlain)
                 .fixedSize()
                 .help("Delete (⌫)")
             }
@@ -427,7 +341,7 @@ struct DownloadsPanel: View {
             .frame(maxWidth: .infinity, alignment: alignment)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.vdPlain)
         .foregroundStyle(library.sort == field ? .primary : .secondary)
         .disabled(library.scope == .waiting)
     }
@@ -483,7 +397,7 @@ struct DownloadsPanel: View {
     private func downloadList(_ items: [Transfer], showRates: Bool, proxy: ScrollViewProxy) -> some View {
         let queueIndex = Dictionary(uniqueKeysWithValues: model.queue.enumerated().map { ($0.element.id, $0.offset) })
         let reorderable = library.scope == .waiting
-        return ScrollView {
+        return GeometryReader { viewport in ScrollView {
             LazyVStack(spacing: 3 * zoom, pinnedViews: [.sectionHeaders]) {
                 ForEach(sections(items)) { section in
                     Section {
@@ -510,7 +424,19 @@ struct DownloadsPanel: View {
             .padding(.top, 2)
             .padding(.bottom, 64)
             .animation(.snappy(duration: 0.22), value: items.map(\.id))
-        }
+            .frame(maxWidth: .infinity, minHeight: viewport.size.height, alignment: .top)
+            .background {
+                // Clicking empty space clears the selection, and right-clicking
+                // it offers list-wide commands, as in Finder.
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        listFocused = true
+                        model.selectedDownloads.removeAll()
+                    }
+                    .contextMenu { listMenu(items) }
+            }
+        } }
         .focusable()
         .focused($listFocused)
         .focusEffectDisabled()
@@ -577,6 +503,31 @@ struct DownloadsPanel: View {
         .background(Color(nsColor: .textBackgroundColor).opacity(0.97))
     }
 
+    @ViewBuilder
+    private func listMenu(_ items: [Transfer]) -> some View {
+        Button("New Download…") { controller.newDownload() }
+        Button("Paste Links") { controller.pasteLinks() }
+        Divider()
+        Button("Select All") { model.selectedDownloads = Set(items.map(\.id)) }
+            .disabled(items.isEmpty)
+        if library.scope != .waiting {
+            Picker("Sort By", selection: $library.sort) {
+                ForEach(SortField.allCases) { field in Text(field.title).tag(field) }
+            }
+            Picker("Order", selection: $library.ascending) {
+                Text("Ascending").tag(true)
+                Text("Descending").tag(false)
+            }
+        }
+        Divider()
+        Button("Clear Finished Downloads") { controller.clearFinished() }
+            .disabled(!model.userTransfers.contains { $0.state.terminal })
+    }
+
+    private var filtered: Bool {
+        library.scope != .all || library.fileKind != .all || !library.search.isEmpty
+    }
+
     private var emptyState: some View {
         let libraryEmpty = model.userTransfers.isEmpty
         return VStack(spacing: 12) {
@@ -599,6 +550,15 @@ struct DownloadsPanel: View {
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 300)
+            if !libraryEmpty && filtered {
+                Button("Show All Downloads") {
+                    controller.setSearch("")
+                    library.fileKind = .all
+                    library.setScope(.all, model: model)
+                }
+                .buttonStyle(VDSecondaryButtonStyle())
+                .padding(.top, 4)
+            }
             if libraryEmpty {
                 HStack(spacing: 8) {
                     Button {
@@ -674,7 +634,7 @@ struct DownloadsPanel: View {
                 } label: {
                     Text(verbatim: "\(Int((library.zoom * 100).rounded()))%")
                 }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.vdPlain)
                     .monospacedDigit()
                     .help("Actual Size (⌘0)")
             }
@@ -728,7 +688,7 @@ struct DownloadsPanel: View {
                         in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.vdPlain)
         .help(model.speedLimitMode ? "Turn Off Speed Limit (⇧⌘T)" : "Limit Speed (⇧⌘T)")
     }
 
@@ -867,7 +827,7 @@ private struct ToastView: View {
                     .frame(width: 18, height: 18)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.vdPlain)
             .help("Dismiss")
         }
         .padding(.leading, 12)
@@ -989,7 +949,7 @@ private struct SidebarRow: View {
             }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.vdPlain)
         .onHover { hovering = $0 }
     }
 }
@@ -1101,7 +1061,7 @@ struct TransferInspector: View {
                                 Image(systemName: "doc.on.doc")
                                     .font(.system(size: 10))
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.vdPlain)
                             .foregroundStyle(.secondary)
                             .help("Copy Link (⌥⌘C)")
                         }

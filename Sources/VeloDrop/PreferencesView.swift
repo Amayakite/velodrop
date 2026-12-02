@@ -4,12 +4,13 @@ import UniformTypeIdentifiers
 import VeloCore
 
 private enum PreferencesSection: String, CaseIterable, Identifiable {
-    case general, downloads, browsers, network
+    case general, appearance, downloads, browsers, network
     var id: Self { self }
 
     var title: LocalizedStringKey {
         switch self {
         case .general: "General"
+        case .appearance: "Appearance"
         case .downloads: "Downloads"
         case .browsers: "Browsers"
         case .network: "Network"
@@ -19,6 +20,7 @@ private enum PreferencesSection: String, CaseIterable, Identifiable {
     var symbol: String {
         switch self {
         case .general: "gearshape"
+        case .appearance: "paintpalette"
         case .downloads: "arrow.down.circle"
         case .browsers: "puzzlepiece.extension"
         case .network: "network"
@@ -28,6 +30,7 @@ private enum PreferencesSection: String, CaseIterable, Identifiable {
     var tint: Color {
         switch self {
         case .general: .secondary
+        case .appearance: VD.pink
         case .downloads: VD.accent
         case .browsers: VD.teal
         case .network: VD.purple
@@ -37,6 +40,7 @@ private enum PreferencesSection: String, CaseIterable, Identifiable {
     var subtitle: LocalizedStringKey {
         switch self {
         case .general: "Choose where files are saved and what happens after a download."
+        case .appearance: "Choose light or dark, the accent color, how the download list looks, and mouse and trackpad gestures."
         case .downloads: "Control the queue, connections, and browser confirmations."
         case .browsers: "Connect the VeloDrop extension to Chrome, Edge, Brave, Vivaldi, or Firefox and review takeover rules."
         case .network: "Set a global bandwidth limit and review proxy behavior."
@@ -67,11 +71,21 @@ struct PreferencesView: View {
     @AppStorage("playCompletionSound") private var playSound = false
     @AppStorage("swipeActions") private var swipeActions = true
     @AppStorage("scrollToZoom") private var scrollToZoom = true
+    @AppStorage("showThumbnails") private var showThumbnails = true
+    @AppStorage("dockProgress") private var dockProgress = true
+    @AppStorage("dockBadge") private var dockBadge = true
+    @AppStorage("showMenuBarIcon") private var showMenuBarIcon = true
+    @AppStorage("doubleClickAction") private var doubleClickAction = DoubleClickAction.open.rawValue
     @State private var choosingTypeFolder: FileCategory?
+    @Bindable private var theme = ThemeStore.shared
+    private let library: LibraryState?
 
-    init(model: DownloadModel, showBrowsers: Bool = false) {
+    init(model: DownloadModel, library: LibraryState? = nil, showBrowsers: Bool = false) {
         self.model = model
-        _section = State(initialValue: showBrowsers ? .browsers : .general)
+        self.library = library
+        // Reopen on the section the user looked at last.
+        let last = PreferencesSection(rawValue: UserDefaults.standard.string(forKey: "settingsSection") ?? "")
+        _section = State(initialValue: showBrowsers ? .browsers : last ?? .general)
     }
 
     private var signedFirefoxExtension: URL? {
@@ -91,6 +105,7 @@ struct PreferencesView: View {
                     header
                     switch section {
                     case .general: general
+                    case .appearance: appearanceSection
                     case .downloads: downloads
                     case .browsers: browsers
                     case .network: network
@@ -121,6 +136,7 @@ struct PreferencesView: View {
             if section == .browsers { refreshConnections() }
         }
         .onChange(of: model.testingBrowser) { refreshConnections() }
+        .onChange(of: section) { _, value in UserDefaults.standard.set(value.rawValue, forKey: "settingsSection") }
         .sheet(item: $setupBrowser) { browser in browserSetup(browser) }
         .confirmationDialog("Disconnect Browser?", isPresented: Binding(
             get: { disconnectConfirmation != nil },
@@ -170,7 +186,7 @@ struct PreferencesView: View {
                         }
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.vdPlain)
                 }
             }
             .padding(.horizontal, 8)
@@ -242,29 +258,6 @@ struct PreferencesView: View {
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                         .padding(.leading, 24)
-                }
-            }
-            settingsCard("Mouse and Trackpad", symbol: "computermouse") {
-                VStack(alignment: .leading, spacing: 0) {
-                    toggleRow("Zoom the list with ⌘ and the scroll wheel, or a pinch", isOn: $scrollToZoom)
-                    Divider().overlay(VD.hairline).padding(.leading, 24)
-                    toggleRow("Swipe a download sideways with two fingers", isOn: $swipeActions)
-                    Text("Swipe right to pause, resume, or show the file. Swipe left to remove a finished download from the list.")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .padding(.leading, 24)
-                        .padding(.bottom, 6)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Divider().overlay(VD.hairline).padding(.leading, 24)
-                    VStack(alignment: .leading, spacing: 4) {
-                        gestureHint("Space or a force click", "Quick Look")
-                        gestureHint("Double-click or ⌘↓", "Open the file")
-                        gestureHint("Drag a finished download", "Copy the file to Finder or another app")
-                        gestureHint("⌘V in the list", "Download the links on the clipboard")
-                        gestureHint("⌘+  ⌘-  ⌘0", "Zoom in, zoom out, actual size")
-                    }
-                    .padding(.leading, 24)
-                    .padding(.top, 8)
                 }
             }
             settingsCard("Terminal", symbol: "terminal") {
@@ -690,7 +683,7 @@ struct PreferencesView: View {
                     .font(.system(size: 13))
                     .foregroundStyle(.secondary)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.vdPlain)
             .help("Remove Rule")
         }
         .padding(.vertical, 6)
@@ -871,6 +864,135 @@ struct PreferencesView: View {
         } catch {
             message = error.localizedDescription
             self.error = true
+        }
+    }
+
+    // MARK: Appearance
+
+    private var appearanceSection: some View {
+        VStack(spacing: 12) {
+            settingsCard("Appearance", symbol: "circle.lefthalf.filled") {
+                HStack(spacing: 16) {
+                    ForEach(AppearanceMode.allCases) { mode in
+                        AppearanceTile(mode: mode, selected: theme.appearance == mode) {
+                            theme.setAppearance(mode)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.vertical, 2)
+            }
+            settingsCard("Accent Color", symbol: "paintpalette") {
+                VStack(alignment: .leading, spacing: 9) {
+                    HStack(spacing: 6) {
+                        ForEach(AccentTheme.allCases) { accent in
+                            AccentSwatch(accent: accent, selected: theme.accent == accent) {
+                                withAnimation(.easeInOut(duration: 0.2)) { theme.accent = accent }
+                            }
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    Text(theme.accent.title)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    Divider().overlay(VD.hairline)
+                    toggleRow("Softer colors", isOn: $theme.soft)
+                    Text("Lowers saturation and removes gradients and glows, which is easier on the eyes over long sessions.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .padding(.leading, 24)
+                        .fixedSize(horizontal: false, vertical: true)
+                    ThemePreview()
+                        .padding(.top, 4)
+                }
+            }
+            settingsCard("Download List", symbol: "list.bullet.rectangle") {
+                VStack(alignment: .leading, spacing: 0) {
+                    if let library {
+                        HStack(spacing: 8) {
+                            Text("Text size")
+                                .font(.system(size: 12.5))
+                            Spacer()
+                            Button {
+                                library.setZoom(ZoomLevel.smaller(than: library.zoom))
+                            } label: {
+                                Image(systemName: "textformat.size.smaller")
+                                    .frame(width: 26, height: 22)
+                            }
+                            .disabled(library.zoom <= ZoomLevel.range.lowerBound)
+                            .help("Zoom Out (⌘-)")
+                            Text(verbatim: "\(Int((library.zoom * 100).rounded()))%")
+                                .font(.system(size: 12, weight: .medium))
+                                .monospacedDigit()
+                                .frame(width: 44)
+                            Button {
+                                library.setZoom(ZoomLevel.larger(than: library.zoom))
+                            } label: {
+                                Image(systemName: "textformat.size.larger")
+                                    .frame(width: 26, height: 22)
+                            }
+                            .disabled(library.zoom >= ZoomLevel.range.upperBound)
+                            .help("Zoom In (⌘+)")
+                            Button("Actual Size") { library.setZoom(1) }
+                                .disabled(abs(library.zoom - 1) < 0.001)
+                        }
+                        .buttonStyle(VDSecondaryButtonStyle(compact: true))
+                        .padding(.vertical, 4)
+                        Text("In the downloads window you can also hold ⌘ and scroll, or pinch on a trackpad.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .padding(.bottom, 6)
+                        Divider().overlay(VD.hairline)
+                    }
+                    toggleRow("Show previews of finished images, videos, and documents", isOn: $showThumbnails)
+                }
+            }
+            settingsCard("Dock and Menu Bar", symbol: "dock.rectangle") {
+                VStack(alignment: .leading, spacing: 0) {
+                    toggleRow("Show download progress on the Dock icon", isOn: $dockProgress)
+                    Divider().overlay(VD.hairline).padding(.leading, 24)
+                    toggleRow("Show the number of active downloads on the Dock icon", isOn: $dockBadge)
+                    Divider().overlay(VD.hairline).padding(.leading, 24)
+                    toggleRow("Show VeloDrop in the menu bar", isOn: $showMenuBarIcon)
+                }
+            }
+            settingsCard("Mouse and Trackpad", symbol: "computermouse") {
+                VStack(alignment: .leading, spacing: 0) {
+                    toggleRow("Zoom the list with ⌘ and the scroll wheel, or a pinch", isOn: $scrollToZoom)
+                    Divider().overlay(VD.hairline).padding(.leading, 24)
+                    toggleRow("Swipe a download sideways with two fingers", isOn: $swipeActions)
+                    Text("Swipe right to pause, resume, or show the file. Swipe left to remove a finished download from the list.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .padding(.leading, 24)
+                        .padding(.bottom, 6)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Divider().overlay(VD.hairline).padding(.leading, 24)
+                    HStack(spacing: 10) {
+                        Text("Double-clicking a finished download")
+                            .font(.system(size: 12.5))
+                        Spacer()
+                        Picker("Double-clicking a finished download", selection: $doubleClickAction) {
+                            ForEach(DoubleClickAction.allCases) { action in
+                                Text(action.title).tag(action.rawValue)
+                            }
+                        }
+                        .labelsHidden()
+                        .fixedSize()
+                    }
+                    .padding(.vertical, 6)
+                    Divider().overlay(VD.hairline).padding(.leading, 24)
+                    VStack(alignment: .leading, spacing: 4) {
+                        gestureHint("Space or a force click", "Quick Look")
+                        gestureHint("Return or ⌘↓", "Open the file")
+                        gestureHint("Drag a finished download", "Copy the file to Finder or another app")
+                        gestureHint("⌘V in the list", "Download the links on the clipboard")
+                        gestureHint("⌘+  ⌘-  ⌘0", "Zoom in, zoom out, actual size")
+                    }
+                    .padding(.leading, 24)
+                    .padding(.top, 8)
+                }
+            }
         }
     }
 
@@ -1070,5 +1192,136 @@ extension FileCategory {
         case .archive: return nil
         }
         return FileManager.default.urls(for: directory, in: .userDomainMask).first
+    }
+}
+
+// MARK: - Appearance controls
+
+/// A small picture of a window in light, dark, or both, like System Settings.
+private struct AppearanceTile: View {
+    let mode: AppearanceMode
+    let selected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 6) {
+                preview
+                    .frame(width: 86, height: 56)
+                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(selected ? VD.accent : Color.primary.opacity(0.14), lineWidth: selected ? 2.5 : 0.8)
+                    )
+                Text(mode.title)
+                    .font(.system(size: 11.5, weight: selected ? .semibold : .regular))
+                    .foregroundStyle(selected ? .primary : .secondary)
+            }
+        }
+        .buttonStyle(.vdPlain)
+        .accessibilityLabel(Text(mode.title))
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    @ViewBuilder private var preview: some View {
+        switch mode {
+        case .light: MiniWindow(dark: false)
+        case .dark: MiniWindow(dark: true)
+        case .system:
+            MiniWindow(dark: false)
+                .overlay { MiniWindow(dark: true).mask { HStack(spacing: 0) { Color.clear; Color.black } } }
+        }
+    }
+}
+
+private struct MiniWindow: View {
+    let dark: Bool
+
+    var body: some View {
+        let line = dark ? Color.white.opacity(0.22) : Color.black.opacity(0.12)
+        ZStack(alignment: .topLeading) {
+            dark ? Color(white: 0.16) : Color(white: 0.97)
+            HStack(spacing: 0) {
+                (dark ? Color(white: 0.21) : Color(white: 0.91)).frame(width: 22)
+                Spacer()
+            }
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 2.5) {
+                    Circle().fill(Color(red: 1, green: 0.37, blue: 0.34)).frame(width: 4.5, height: 4.5)
+                    Circle().fill(Color(red: 1, green: 0.74, blue: 0.18)).frame(width: 4.5, height: 4.5)
+                    Circle().fill(Color(red: 0.16, green: 0.79, blue: 0.25)).frame(width: 4.5, height: 4.5)
+                }
+                .padding(.bottom, 2)
+                RoundedRectangle(cornerRadius: 2).fill(VD.accent).frame(width: 30, height: 6).padding(.leading, 26)
+                RoundedRectangle(cornerRadius: 2).fill(line).frame(width: 46, height: 5).padding(.leading, 26)
+                RoundedRectangle(cornerRadius: 2).fill(line).frame(width: 36, height: 5).padding(.leading, 26)
+            }
+            .padding(6)
+        }
+    }
+}
+
+/// One accent color, drawn like the swatches in System Settings.
+private struct AccentSwatch: View {
+    let accent: AccentTheme
+    let selected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            ZStack {
+                if accent == .system {
+                    Circle().fill(AngularGradient(
+                        colors: [.red, .orange, .yellow, .green, .teal, .blue, .purple, .pink, .red],
+                        center: .center))
+                } else {
+                    Circle().fill(accent.swatch)
+                }
+                if selected {
+                    Circle().fill(.white).frame(width: 7, height: 7)
+                        .shadow(color: .black.opacity(0.25), radius: 1)
+                }
+            }
+            .frame(width: 22, height: 22)
+            .overlay(Circle().strokeBorder(Color.black.opacity(0.12), lineWidth: 0.5))
+            .padding(3)
+            .overlay(Circle().strokeBorder(selected ? accent.swatch.opacity(0.5) : .clear, lineWidth: 2))
+        }
+        .buttonStyle(.vdPlain)
+        .help(Text(accent.title))
+        .accessibilityLabel(Text(accent.title))
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+/// A sample row and button in the current colors.
+private struct ThemePreview: View {
+    var body: some View {
+        HStack(spacing: 10) {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(VD.accent.opacity(0.13))
+                .frame(width: 30, height: 30)
+                .overlay(
+                    Image(systemName: "arrow.down")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(VD.accent)
+                )
+            VStack(alignment: .leading, spacing: 5) {
+                Text(verbatim: "VeloDrop-Sample.dmg")
+                    .font(.system(size: 12, weight: .medium))
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.primary.opacity(0.08))
+                    Capsule().fill(VD.accentGradient).frame(width: 124)
+                }
+                .frame(width: 190, height: 5)
+            }
+            Spacer()
+            Button {} label: { Label("New Download", systemImage: "plus") }
+                .buttonStyle(VDPrimaryButtonStyle(compact: true))
+                .allowsHitTesting(false)
+        }
+        .padding(10)
+        .background(VD.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .accessibilityHidden(true)
     }
 }

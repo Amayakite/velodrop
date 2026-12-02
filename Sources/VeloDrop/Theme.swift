@@ -7,8 +7,9 @@ import VeloCore
 /// Shared visual language for VeloDrop. The accent is intentionally fixed rather
 /// than following the system accent so the app keeps a recognizable identity.
 enum VD {
-    static let accent = Color(red: 0.212, green: 0.463, blue: 0.945)
-    static let accentBright = Color(red: 0.376, green: 0.639, blue: 1.0)
+    /// The accent chosen in Settings > Appearance.
+    static var accent: Color { ThemeStore.shared.accentColor }
+    static var accentBright: Color { ThemeStore.shared.accentBrightColor }
     static let green = Color(red: 0.141, green: 0.651, blue: 0.404)
     static let orange = Color(red: 0.937, green: 0.569, blue: 0.129)
     static let red = Color(red: 0.878, green: 0.290, blue: 0.290)
@@ -115,6 +116,7 @@ struct FileIconTile: View {
     /// Dims the tile when the downloaded file is no longer on disk.
     var missing = false
     @State private var thumbnail: NSImage?
+    @AppStorage("showThumbnails") private var showThumbnails = true
 
     private var type: UTType? {
         UTType(filenameExtension: (transfer.displayName as NSString).pathExtension)
@@ -133,7 +135,7 @@ struct FileIconTile: View {
 
     /// Finished pictures, videos, and documents show their content.
     private var thumbnailPath: String? {
-        guard transfer.state == .completed, !missing, let path = transfer.finalPath,
+        guard showThumbnails, transfer.state == .completed, !missing, let path = transfer.finalPath,
               let category = FileCategory(fileName: path), category != .archive, category != .audio else { return nil }
         return path
     }
@@ -341,6 +343,7 @@ struct VDPrimaryButtonStyle: ButtonStyle {
 }
 
 struct VDSecondaryButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
     var compact = false
 
     func makeBody(configuration: Configuration) -> some View {
@@ -355,6 +358,8 @@ struct VDSecondaryButtonStyle: ButtonStyle {
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .strokeBorder(VD.hairline, lineWidth: 0.8)
             )
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .opacity(isEnabled ? 1 : 0.45)
     }
 }
 
@@ -410,10 +415,10 @@ struct VDIconButton: View {
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(tint)
                 .frame(width: size, height: size)
-                .background(hovering ? Color.primary.opacity(0.06) : .clear,
+                .background(hovering ? Color.primary.opacity(0.07) : .clear,
                             in: RoundedRectangle(cornerRadius: 6, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.vdPlain)
         .onHover { hovering = $0 }
         .help(help)
         .accessibilityLabel(Text(help))

@@ -61,7 +61,7 @@ final class DockProgressView: NSView {
         let inner = bar.insetBy(dx: 2.5, dy: 2.5)
         var fill = inner
         fill.size.width = max(inner.height, inner.width * CGFloat(min(max(progress, 0), 1)))
-        NSColor(calibratedRed: 0.376, green: 0.639, blue: 1, alpha: 1).setFill()
+        ThemeStore.shared.accentBrightNSColor.setFill()
         NSBezierPath(roundedRect: fill, xRadius: fill.height / 2, yRadius: fill.height / 2).fill()
     }
 }
@@ -205,7 +205,7 @@ struct MenuBarPanel: View {
                     .background(model.speedLimitMode ? VD.orange.opacity(0.12) : .clear,
                                 in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.vdPlain)
             .help(model.speedLimitMode ? "Turn Off Speed Limit" : "Limit Speed")
             Menu {
                 if model.userTransfers.contains(where: { $0.state.running }) {
@@ -333,29 +333,6 @@ struct PieceMapView: View {
 }
 
 // MARK: - Window chrome
-
-/// Lets the custom top bar move the window and respond to a title-bar
-/// double-click the way the user configured in System Settings.
-struct WindowDragArea: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSView { DragView() }
-    func updateNSView(_ nsView: NSView, context: Context) {}
-
-    private final class DragView: NSView {
-        override var mouseDownCanMoveWindow: Bool { true }
-
-        override func mouseDown(with event: NSEvent) {
-            guard event.clickCount == 2 else {
-                window?.performDrag(with: event)
-                return
-            }
-            switch UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") {
-            case "Minimize": window?.performMiniaturize(nil)
-            case "None": break
-            default: window?.performZoom(nil)
-            }
-        }
-    }
-}
 
 struct VisualEffectBackground: NSViewRepresentable {
     var material: NSVisualEffectView.Material = .sidebar

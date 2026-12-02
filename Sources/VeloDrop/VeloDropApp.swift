@@ -25,6 +25,7 @@ final class AppLifecycle: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let controller: LibraryController
     let menuSignal = MenuSignal()
     private var events: LibraryEvents?
+    private var toolbar: DownloadsToolbar?
     private var statusItem: NSStatusItem?
     private weak var foregroundWindow: NSWindow?
     private var downloadsWindow: NSWindow?
@@ -55,6 +56,7 @@ final class AppLifecycle: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func refreshMenuState() {
         let state = controller.menuState()
         if state != menuSignal.state { menuSignal.state = state }
+        toolbar?.update(state, search: library.search)
     }
 
     /// Right-click on the Dock icon.
@@ -86,15 +88,39 @@ final class AppLifecycle: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 ?? StatusIcon.idle(active: model.activeCount > 0)
             statusItem?.button?.toolTip = "VeloDrop · " + Format.rate(model.rate)
             updateDock(activeCount: model.activeCount, progress: progress)
+            // The window subtitle shows what is happening, as Mail shows unread mail.
+            downloadsWindow?.subtitle = model.activeCount > 0
+                ? String(localized: "\(model.activeCount) active · \(Format.rate(model.rate))") : ""
         } onChange: { [weak self] in
             DispatchQueue.main.async { self?.updateStatusItem() }
         }
     }
 
+    /// Adds or removes the menu bar icon to match Settings. The Dock icon
+    /// always stays, so VeloDrop can still be reached without it.
+    private func syncStatusItem() {
+        let wanted = UserDefaults.standard.object(forKey: "showMenuBarIcon") as? Bool ?? true
+        if wanted, statusItem == nil {
+            let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+            statusItem = item
+            item.button?.target = self
+            item.button?.action = #selector(statusItemClicked)
+            item.button?.image = model.overallProgress.map(StatusIcon.progress)
+                ?? StatusIcon.idle(active: model.activeCount > 0)
+        } else if !wanted, let item = statusItem {
+            popover?.performClose(nil)
+            NSStatusBar.system.removeStatusItem(item)
+            statusItem = nil
+        }
+    }
+
     private func updateDock(activeCount: Int, progress: Double?) {
         let tile = NSApp.dockTile
-        tile.badgeLabel = activeCount > 0 ? "\(activeCount)" : nil
-        if let progress {
+        let defaults = UserDefaults.standard
+        let showsBadge = defaults.object(forKey: "dockBadge") as? Bool ?? true
+        let showsProgress = defaults.object(forKey: "dockProgress") as? Bool ?? true
+        tile.badgeLabel = showsBadge && activeCount > 0 ? "\(activeCount)" : nil
+        if let progress, showsProgress {
             dockProgress.progress = progress
             if tile.contentView !== dockProgress {
                 dockProgress.frame = NSRect(origin: .zero, size: tile.size)
@@ -125,7 +151,7 @@ final class AppLifecycle: NSObject, NSApplicationDelegate, NSWindowDelegate {
             openPreferences: { [weak self, weak panel] in panel?.performClose(nil); self?.openPreferences() },
             showProgress: { [weak self, weak panel] id in panel?.performClose(nil); self?.openProgress(id) },
             newDownload: { [weak self, weak panel] in panel?.performClose(nil); self?.controller.newDownload() }
-        ))
+        ).vdThemed())
         // Let the popover follow the panel's height as downloads come and go.
         content.sizingOptions = .preferredContentSize
         panel.contentViewController = content
@@ -169,7 +195,7 @@ final class AppLifecycle: NSObject, NSApplicationDelegate, NSWindowDelegate {
         panel.isReleasedWhenClosed = false
         panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         panel.delegate = self
-        let hosting = NSHostingController(rootView: SiteSuggestionView(suggestion: suggestion, model: model))
+        let hosting = NSHostingController(rootView: SiteSuggestionView(suggestion: suggestion, model: model).vdThemed())
         panel.contentViewController = hosting
         hosting.view.layoutSubtreeIfNeeded()
         let size = hosting.view.fittingSize
@@ -270,19 +296,27 @@ final class AppLifecycle: NSObject, NSApplicationDelegate, NSWindowDelegate {
             self, selector: #selector(openSettingsFromBridge),
             name: Notification.Name("com.amayakite.velodrop.openSettings"), object: nil)
         let settingsRequest = workspaceOpenSettingsRequest()
-        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        statusItem = item
-        item.button?.target = self
-        item.button?.action = #selector(statusItemClicked)
+        syncStatusItem()
         updateStatusItem()
         observeSiteSuggestion()
         updateSuggestionPanel()
         controller.openProgress = { [weak self] id in self?.openProgress(id) }
         controller.showWindow = { [weak self] in self?.openDownloads() }
+        controller.focusSearchField = { [weak self] in self?.toolbar?.focusSearch() }
+        ThemeStore.shared.applyAppearance()
         let events = LibraryEvents(controller: controller)
         events.install()
         self.events = events
         observeMenuState()
+        // Dock and menu bar settings live in UserDefaults; apply them when they change.
+        NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil,
+                                               queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.syncStatusItem()
+                self.updateDock(activeCount: self.model.activeCount, progress: self.model.overallProgress)
+            }
+        }
         // Some menu items depend on time or on which window is in front,
         // which observation does not see. Check again when that can change.
         for name in [NSApplication.didBecomeActiveNotification, NSWindow.didBecomeKeyNotification,
@@ -397,7 +431,7 @@ final class AppLifecycle: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func openPreferences(showBrowsers: Bool) {
         if settingsWindow == nil {
             settingsWindow = makeWindow(title: String(localized: "VeloDrop Settings")) {
-                PreferencesView(model: model, showBrowsers: showBrowsers)
+                PreferencesView(model: model, library: library, showBrowsers: showBrowsers)
             }
         } else if showBrowsers {
             NotificationCenter.default.post(name: .velodropOpenBrowserSettings, object: nil)
@@ -413,16 +447,16 @@ final class AppLifecycle: NSObject, NSApplicationDelegate, NSWindowDelegate {
                                openPreferences: openPreferences, openBrowserPreferences: openBrowserPreferences)
                     .frame(minWidth: 820, minHeight: 540)
             }
-            downloadsWindow?.styleMask.insert([.resizable, .fullSizeContentView])
-            downloadsWindow?.titleVisibility = .hidden
-            downloadsWindow?.titlebarAppearsTransparent = true
-            // An empty unified toolbar gives the title bar the height of the
-            // VeloDrop top bar and centers the window buttons in it, so the
-            // top bar can sit in the title bar instead of below it.
-            let toolbar = NSToolbar(identifier: "VeloDropDownloads")
-            downloadsWindow?.toolbar = toolbar
+            downloadsWindow?.styleMask.insert(.resizable)
+            // A real toolbar: its buttons take clicks anywhere in the title
+            // bar, and the rest of the title bar still drags the window.
+            let toolbar = DownloadsToolbar(controller: controller, openPreferences: { [weak self] in
+                self?.openPreferences()
+            })
+            self.toolbar = toolbar
+            downloadsWindow?.toolbar = toolbar.toolbar
             downloadsWindow?.toolbarStyle = .unified
-            downloadsWindow?.titlebarSeparatorStyle = .none
+            downloadsWindow?.titlebarSeparatorStyle = .line
             downloadsWindow?.contentMinSize = NSSize(width: 820, height: 540)
             // Reopen where the user left the window, at the size they chose.
             downloadsWindow?.setFrameAutosaveName("VeloDropDownloads")
@@ -435,7 +469,7 @@ final class AppLifecycle: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func makeWindow<Content: View>(title: String, contentSize: NSSize? = nil,
                                           @ViewBuilder content: () -> Content) -> NSWindow {
-        let hosting = NSHostingController(rootView: content())
+        let hosting = NSHostingController(rootView: content().vdThemed())
         let window = NSWindow(contentViewController: hosting)
 
         // SwiftUI does not have a usable fitting size until its hosting view has been

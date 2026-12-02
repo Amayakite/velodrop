@@ -503,6 +503,6 @@ struct DeleteDownloadsView: View {
             )
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.vdPlain)
     }
 }
