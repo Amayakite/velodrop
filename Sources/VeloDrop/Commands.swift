@@ -19,6 +19,15 @@ struct VeloDropCommands: Commands {
         CommandGroup(after: .appInfo) {
             Button("Check for Updates…", action: openUpdates)
         }
+        CommandGroup(replacing: .help) {
+            Button("VeloDrop User Guide") {
+                let chinese = Bundle.main.preferredLocalizations.first?.hasPrefix("zh") == true
+                let page = chinese ? "docs/GUIDE.zh-CN.md" : "README.en.md"
+                if let url = URL(string: "https://github.com/Amayakite/velodrop/blob/main/\(page)") {
+                    NSWorkspace.shared.open(url)
+                }
+            }
+        }
         CommandGroup(replacing: .newItem) {
             Button("New Download…") { controller.newDownload() }
                 .keyboardShortcut("n")

@@ -16,7 +16,7 @@ struct WelcomeView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Welcome to VeloDrop")
                         .font(.system(size: 22, weight: .bold))
-                    Text("A faster, friendlier download manager for your Mac.")
+                    Text("Download from your browser or paste a link to get started.")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                 }

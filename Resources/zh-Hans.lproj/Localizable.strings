@@ -226,7 +226,7 @@
 "Browsers" = "浏览器";
 "Simultaneous downloads" = "同时下载任务数";
 "%lld of 3" = "第 %lld 步，共 3 步";
-"A faster, friendlier download manager for your Mac." = "更快、更顺手的 Mac 下载管理器。";
+"Download from your browser or paste a link to get started." = "从浏览器下载，或粘贴链接开始第一个任务。";
 "Choose where files are saved and what happens after a download." = "选择文件保存位置，以及下载完成后的行为。";
 "Control the queue, connections, and browser confirmations." = "控制下载队列、连接数和浏览器下载确认。";
 "Connect the VeloDrop extension to Chrome, Edge, Brave, Vivaldi, or Firefox and review takeover rules." = "连接 Chrome、Edge、Brave、Vivaldi 或 Firefox 中的扩展，并查看接管规则。";
@@ -577,3 +577,5 @@
 "Double-clicking a finished download" = "连按两次已完成的下载时";
 "Open the File" = "打开文件";
 "Return or ⌘↓" = "回车或 ⌘↓";
+
+"VeloDrop User Guide" = "VeloDrop 使用指南";
