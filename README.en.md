@@ -2,9 +2,21 @@
 
 English · [简体中文](README.md)
 
-VeloDrop is a native macOS download manager. Send a download from your browser, drop a link into the window, or submit a batch from the terminal. All three share one queue. You can split large HTTP(S) transfers across connections, pause them, or schedule them for later.
+VeloDrop is a native macOS download manager built to keep memory use low between downloads. Browser and terminal downloads share one queue, with support for parallel connections, pause and resume, and scheduled starts.
 
 **[Download the latest DMG](https://github.com/Amayakite/velodrop/releases/latest)** · [Browser setup](#connect-a-browser) · [Command line](#command-line)
+
+## Memory use
+
+The download engine starts on demand and exits when the queue clears. The app stays ready for the next browser download.
+
+| Scenario | Measured result |
+| --- | ---: |
+| Idle for 10 minutes after downloading | **58.8–59.8 MiB** resident memory (RSS) |
+| Downloading and verifying a 128 MiB file | **86.1–87.4 MiB** peak combined RSS |
+| Time from file saved to engine exit | **1.03–1.11 seconds** |
+
+Two runs of a 0.13.0 development build on an M2 MacBook Air with 24 GB of memory and macOS 15.8.3, using a local download server. RSS covers the app, engine, connector and CLI. The figures exclude the browser. [Benchmark script](Scripts/performance-baseline.py) · [Full measurements](docs/PERFORMANCE.md)
 
 ![VeloDrop 0.12.0 in light mode, with a status sidebar and a library showing completed files and two paused downloads](docs/images/download-library-en.jpg)
 

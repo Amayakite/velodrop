@@ -2,9 +2,21 @@
 
 [English](README.en.md) · 简体中文
 
-VeloDrop 是一款原生 macOS 下载管理器。浏览器里点下的文件、拖进窗口的链接、终端提交的任务都会进入同一个下载库。大文件可以分段下载、暂停续传，也可以排到今晚再下。
+VeloDrop 是一款以低内存占用为设计目标的原生 macOS 下载管理器。它把浏览器和终端提交的任务放进同一个下载库，支持分段下载、暂停续传和定时开始。
 
 **[下载最新 DMG](https://github.com/Amayakite/velodrop/releases/latest)** · [使用指南](docs/GUIDE.zh-CN.md) · [版本记录](CHANGELOG.md)
+
+## 内存占用实测
+
+下载引擎按需启动。队列清空后，引擎会退出，主程序仍可接收下一次浏览器下载。
+
+| 使用场景 | VeloDrop 实测 |
+| --- | ---: |
+| 下载完成后空闲 10 分钟 | **58.8–59.8 MiB** 常驻内存（RSS） |
+| 下载并校验一个 128 MiB 文件 | **86.1–87.4 MiB** 合计 RSS 峰值 |
+| 文件保存后，下载引擎退出 | **1.03–1.11 秒** |
+
+数据来自 0.13.0 开发构建在 M2 MacBook Air（24 GB，macOS 15.8.3）上的两次本机下载。内存统计覆盖 VeloDrop 主程序、下载引擎、连接器和 CLI，浏览器另计。[测试方法与复测脚本](docs/PERFORMANCE.md)
 
 ![VeloDrop 0.12.0 深色下载库，左侧按状态分类，列表显示文件大小和暂停任务的进度](docs/images/download-library.jpg)
 
