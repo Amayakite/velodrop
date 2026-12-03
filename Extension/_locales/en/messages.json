@@ -82,5 +82,9 @@
   },
   "menuBrowserDownload": {
     "message": "Download Link with the Browser"
-  }
+  },
+  "skipInactive": { "message": "Recent skip: browser takeover was off or paused." },
+  "skipSite": { "message": "Recent skip: a site rule kept the file in the browser." },
+  "skipType": { "message": "Recent skip: a file type rule kept the file in the browser." },
+  "skipSize": { "message": "Recent skip: the file did not meet the size rule." }
 }

@@ -579,3 +579,24 @@
 "Return or ⌘↓" = "回车或 ⌘↓";
 
 "VeloDrop User Guide" = "VeloDrop 使用指南";
+
+"More downloads to confirm: %lld" = "还有 %lld 个下载待确认";
+"SHA-256 (optional)" = "SHA-256 校验值（可选）";
+"Enter a SHA-256 checksum with 64 hexadecimal digits for one file." = "请为单个文件输入 64 位十六进制 SHA-256 校验值。";
+"SHA-256 mismatch. The file was not saved." = "SHA-256 校验失败，文件未保存到下载目录。";
+"Expected SHA-256" = "预期 SHA-256";
+"Verified SHA-256" = "SHA-256 校验通过";
+"Waiting for network" = "等待网络";
+"Replace Download Link…" = "更换下载链接…";
+"New download URL" = "新的下载链接";
+"The existing data could not be verified for this link. Start a new download and keep the original task?" = "无法验证新链接与已下载的数据是否匹配。要保留原任务，另建下载从头开始吗？";
+"Start New Download" = "从头下载";
+"Check Link" = "检查链接";
+"The destination is out of space." = "保存位置的空间不足。";
+"Change Save Folder…" = "更改保存位置…";
+"Free space on the Mac’s staging volume, then retry." = "请先释放 Mac 临时下载所在磁盘的空间，然后重试。";
+"Reconnect the native connector in Browser Settings, then test again." = "请在浏览器设置中重新连接本机连接器，然后再测试。";
+"Open the VeloDrop extension in this browser to check its connection." = "请在这个浏览器中打开 VeloDrop 扩展，检查连接状态。";
+"The connector was registered, but the test file did not arrive. Reload the extension and check for competing download extensions." = "已注册连接器，但没有收到测试文件。请重新加载扩展，并检查其他下载扩展是否已接管。";
+
+"More Options" = "更多操作";

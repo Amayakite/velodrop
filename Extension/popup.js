@@ -106,3 +106,11 @@ if (connected && reply.rules) {
     void command({ action: "pauseTakeover", minutes: resume ? 0 : 30 }, host);
   });
 }
+
+const { skippedRule } = await api.storage.session?.get("skippedRule").catch(() => ({})) ?? {};
+if (skippedRule && Date.now() - skippedRule.at < 15 * 60_000) {
+  const message = api.i18n.getMessage(skippedRule.reason);
+  const hint = document.querySelector("#skipped-rule");
+  hint.textContent = message;
+  hint.hidden = !message;
+}

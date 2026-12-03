@@ -1,3 +1,4 @@
+import { checkDialogs, dialogRoutes } from "./interactive/dialog-checks.mjs";
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -52,7 +53,7 @@ const fixture = createServer((request, response) => {
 
   const route = new URL(request.url, "http://127.0.0.1").pathname.slice(1);
   if (!["parallel.zip", "fallback.zip", "signed.zip", "bridge-unavailable.zip", "restart.zip",
-    "site-excluded.zip", "confirmed-cancel.zip", "confirmed-save.zip",
+    ...dialogRoutes, "site-excluded.zip", "confirmed-cancel.zip", "confirmed-save.zip",
     "authenticated.zip", "captured-headers.zip", "redirect.zip", "redirect-target.zip"].includes(route)) {
     response.writeHead(404).end();
     return;
@@ -360,6 +361,13 @@ try {
   `);
 
   requestedDesktopLaunch = true;
+  if (process.env.VELODROP_DIALOG_PROBE) {
+    await checkDialogs({ app, start, records, browserFiles: browserDownloads, digest, wait: waitFor, label: browserName });
+    const pid = runningDesktop();
+    assert.ok(pid);
+    process.kill(pid, "SIGTERM");
+    await waitFor("dialog app exit", () => !runningDesktop());
+  }
   desktop = startDesktop();
   await waitFor("test desktop startup", runningDesktop);
   await start("parallel.zip");
@@ -448,7 +456,10 @@ try {
   await waitFor("excluded site left in the browser", async () => (await browserState("site-excluded.zip"))?.state === "complete");
   assert.equal(records().some(item => item.name === "site-excluded.zip"), false);
   writeRules({});
-  console.log("The excluded site downloaded in the browser without a VeloDrop entry.");
+  const diagnostic = await cdp.run(popup, 'chrome.storage.session.get("skippedRule")');
+  assert.equal(diagnostic.skippedRule.reason, "skipSite");
+  assert.deepEqual(Object.keys(diagnostic.skippedRule).sort(), ["at", "reason"]);
+  console.log("The excluded site downloaded in the browser and the extension identified the site rule.");
 
   const restartID = crypto.randomUUID();
   assert.equal(nativeMessage({

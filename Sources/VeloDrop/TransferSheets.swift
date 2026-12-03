@@ -15,6 +15,7 @@ struct DownloadConfirmationView: View {
     @State private var filename: String
     @State private var renaming = false
     @FocusState private var filenameFocused: Bool
+    @State private var checksum = ""
     @State private var showingOptions = false
     @State private var later = false
     @State private var rememberSite = false
@@ -54,7 +55,13 @@ struct DownloadConfirmationView: View {
                     }
                     .buttonStyle(VDSecondaryButtonStyle(compact: true))
                 }
-                if showingOptions { optionsCard }
+                if showingOptions {
+                    optionsCard
+                    if !checksum.isEmpty && !Transfer.validSHA256(checksum) {
+                        Text("Enter a SHA-256 checksum with 64 hexadecimal digits for one file.")
+                            .font(.caption).foregroundStyle(VD.red)
+                    }
+                }
                 if filePolicy == .replace {
                     Label("An existing file with the same name will be replaced.", systemImage: "exclamationmark.triangle")
                         .font(.system(size: 10.5))
@@ -73,7 +80,7 @@ struct DownloadConfirmationView: View {
                         .foregroundStyle(VD.red)
                 }
                 if waitingCount > 1 {
-                    Label("Other downloads are waiting for confirmation.", systemImage: "clock")
+                    Label("More downloads to confirm: \(waitingCount - 1)", systemImage: "clock")
                         .font(.system(size: 10.5))
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 2)
@@ -229,6 +236,7 @@ struct DownloadConfirmationView: View {
                 .frame(width: 68)
             }
             Divider().overlay(VD.hairline).padding(.leading, 30)
+            TextField("SHA-256 (optional)", text: $checksum).textFieldStyle(.roundedBorder).padding(.vertical, 6)
             settingRow(icon: "doc.on.doc", title: "If a file already exists") {
                 Picker("If a file already exists", selection: $filePolicy) {
                     Text("Keep both files").tag(ExistingFilePolicy.rename)
@@ -265,28 +273,24 @@ struct DownloadConfirmationView: View {
 
     private var footer: some View {
         HStack(spacing: 8) {
-            Button("Cancel download", role: .cancel) { model.cancel(transfer) }
-                .buttonStyle(VDSecondaryButtonStyle())
-                .keyboardShortcut(.cancelAction)
+
             Spacer()
             Button {
                 remember(.browser)
                 model.useBrowser(transfer)
             } label: {
-                if let browser = transfer.sourceBrowser { Text("Use \(browser.name) to Download") }
-                else { Text("Use Browser") }
+                Text("Download in Browser")
             }
                 .buttonStyle(VDSecondaryButtonStyle())
-                .keyboardShortcut("b", modifiers: .command)
-                .help("⌘B")
+                .keyboardShortcut(.cancelAction)
             Button("Use VeloDrop") {
                 remember(.velodrop)
                 model.confirm(transfer, into: directory, connections: connections,
-                              name: filename, later: later, filePolicy: filePolicy)
+                              name: filename, later: later, filePolicy: filePolicy, checksum: checksum.isEmpty ? nil : checksum)
             }
             .buttonStyle(VDPrimaryButtonStyle())
             .keyboardShortcut(.defaultAction)
-            .disabled(filename.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .disabled(filename.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (!checksum.isEmpty && !Transfer.validSHA256(checksum)))
         }
         .padding(16)
     }
@@ -321,6 +325,9 @@ struct TransferDetailsView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     detailSection("File") {
                         detailRow("File Size", transfer.total > 0 ? Format.bytes(transfer.total) : "—")
+                        if let checksum = transfer.expectedSHA256 {
+                            detailRow(transfer.state == .completed ? "Verified SHA-256" : "Expected SHA-256", checksum, monospaced: true)
+                        }
                         if let type = fileType {
                             detailRow("File Type", type)
                         }
@@ -418,6 +425,7 @@ struct DownloadProgressView: View {
     let id: UUID
     let model: DownloadModel
     @State private var showDetails = false
+    @State private var replacing = false
 
     private var transfer: Transfer? { model.transfers.first { $0.id == id } }
 
@@ -440,6 +448,9 @@ struct DownloadProgressView: View {
                             .fixedSize(horizontal: false, vertical: true)
                         FailureActions(transfer: item, model: model)
                     }
+                    if item.state == .paused {
+                        Button("Replace Download Link…") { replacing = true }
+                    }
                     locationCard(item)
                 }
                 .padding(18)
@@ -460,6 +471,9 @@ struct DownloadProgressView: View {
         }
         .frame(width: 540)
         .background(Color(nsColor: .windowBackgroundColor))
+        .sheet(isPresented: $replacing) {
+            if let item = transfer { ReplacementLinkView(transfer: item, model: model) }
+        }
         .sheet(isPresented: $showDetails) {
             if let item = transfer {
                 TransferDetailsView(transfer: item, defaultDirectory: model.workspace.destination)
@@ -477,7 +491,10 @@ struct DownloadProgressView: View {
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 6) {
-                    StatusBadge(state: item.state, text: item.state.shortStatusKey)
+                    StatusBadge(state: item.state, text: item.waitingForNetwork == true ? "Waiting for network" : item.state.shortStatusKey)
+                    if item.state == .completed && item.expectedSHA256 != nil {
+                        Label("Verified SHA-256", systemImage: "checkmark.shield").font(.caption)
+                    }
                     if let host = item.sourceURL?.host {
                         Text(host)
                             .font(.system(size: 10))
@@ -662,11 +679,6 @@ struct DownloadProgressView: View {
                 Button("Show in Finder") { model.reveal(item) }
                     .buttonStyle(VDSecondaryButtonStyle())
                 Button("Open File") { model.openFile(item) }
-                    .buttonStyle(VDPrimaryButtonStyle())
-            } else if item.state == .failed, item.url != nil {
-                Button("Cancel download", role: .destructive) { model.cancel(item) }
-                    .buttonStyle(VDDangerButtonStyle())
-                Button("Retry") { model.resume(item) }
                     .buttonStyle(VDPrimaryButtonStyle())
             } else if item.state == .awaitingConfirmation {
                 Button("Cancel download", role: .destructive) { model.cancel(item) }

@@ -1147,32 +1147,45 @@ struct TransferInspector: View {
 struct FailureActions: View {
     let transfer: Transfer
     let model: DownloadModel
+    @State private var replacing = false
+    @State private var choosingFolder = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             SectionEyebrow(text: "What You Can Try")
-            if transfer.url != nil {
+            if transfer.readyToPublish == true {
+                Button("Change Save Folder…") { choosingFolder = true }
+                    .buttonStyle(VDPrimaryButtonStyle(compact: true))
+            } else if transfer.url == nil || [401, 403, 404, 410].contains(transfer.failureHTTPStatus ?? 0) {
+                Button("Replace Download Link…") { replacing = true }
+                    .buttonStyle(VDPrimaryButtonStyle(compact: true))
+            } else {
+                if transfer.diskFull == true {
+                    Text("Free space on the Mac’s staging volume, then retry.")
+                }
                 Button("Retry") { model.resume(transfer) }
                     .buttonStyle(VDPrimaryButtonStyle(compact: true))
-                if model.effectiveConnections(transfer) > 1 {
+            }
+            Menu("More Options") {
+                Button("Replace Download Link…") { replacing = true }
+                if transfer.url != nil && model.effectiveConnections(transfer) > 1 {
                     Button("Retry with One Connection") { model.retrySingleConnection(transfer) }
-                        .buttonStyle(VDSecondaryButtonStyle(compact: true))
-                        .help("Some servers refuse several connections to the same file.")
                 }
-            }
-            if !transfer.fromBrowser, model.link(for: transfer) != nil {
-                Button("Download in Browser") { model.openLinkInBrowser(transfer) }
-                    .buttonStyle(VDSecondaryButtonStyle(compact: true))
-            }
-            if transfer.fromBrowser, transfer.referringPage != nil || transfer.sourceURL != nil {
-                Button("Open Download Page") { model.openDownloadPage(transfer) }
-                    .buttonStyle(VDSecondaryButtonStyle(compact: true))
-            }
-            if transfer.fromBrowser, let site = model.siteKey(transfer),
-               !model.siteRules.contains(where: { SiteKey.matches(host: site, rule: $0.host) }) {
-                Button("Always Use the Browser for \(site)") { model.keepSiteInBrowser(transfer) }
-                    .buttonStyle(VDSecondaryButtonStyle(compact: true))
-            }
+                if !transfer.fromBrowser, model.link(for: transfer) != nil {
+                    Button("Download in Browser") { model.openLinkInBrowser(transfer) }
+                }
+                if transfer.fromBrowser, transfer.referringPage != nil || transfer.sourceURL != nil {
+                    Button("Open Download Page") { model.openDownloadPage(transfer) }
+                }
+                if transfer.fromBrowser, let site = model.siteKey(transfer),
+                   !model.siteRules.contains(where: { SiteKey.matches(host: site, rule: $0.host) }) {
+                    Button("Always Use the Browser for \(site)") { model.keepSiteInBrowser(transfer) }
+                }
+            }.fixedSize()
+        }
+        .sheet(isPresented: $replacing) { ReplacementLinkView(transfer: transfer, model: model) }
+        .fileImporter(isPresented: $choosingFolder, allowedContentTypes: [.folder]) { result in
+            if case .success(let directory) = result { model.retrySaving(transfer, to: directory) }
         }
     }
 }

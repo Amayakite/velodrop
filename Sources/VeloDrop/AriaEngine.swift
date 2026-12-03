@@ -53,6 +53,7 @@ struct EngineStatus: Decodable {
         case "19": return String(localized: "The server name could not be resolved.")
         case "22": return String(localized: "The server returned an unexpected response.")
         case "24": return String(localized: "The server rejected this download.")
+        case "32": return String(localized: "SHA-256 mismatch. The file was not saved.")
         case "29": return String(localized: "The server is busy. Try again later.")
         default: return String(localized: "The download failed. You can retry it.")
         }
@@ -217,6 +218,10 @@ final class AriaEngine {
             // The user agent describes the client, not the session, so it also
             // applies after redirects. Other browser headers stay scoped to the
             // original URL by the bundled aria2 patch.
+            if let checksum = transfer.expectedSHA256 {
+                guard Transfer.validSHA256(checksum) else { throw TransferError.invalidChecksum }
+                options["checksum"] = "sha-256=" + checksum
+            }
             if let agent = headers?.userAgent { options["user-agent"] = agent }
             if let fields = headers?.scopedFields, !fields.isEmpty {
                 options["header"] = ["X-VeloDrop-Request-URL: " + url.absoluteString]

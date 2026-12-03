@@ -10,6 +10,8 @@ This policy applies to the VeloDrop browser extension and macOS companion app. T
 
 ## Storage and controls
 
+The extension remembers the most recent skipped rule category and timestamp in browser session storage. Its popup shows this for 15 minutes. That entry contains no filename or URL. A replacement-link check requests one byte and a whole-file digest from the new server without forwarding the original browser credentials.
+
 VeloDrop saves download history and preferences locally. A download in progress can retain its full URL so the app can complete or resume it. The source shown in history omits query parameters and fragments. You can remove a download's record, or remove its record and move the downloaded file to the Trash.
 
 In VeloDrop’s **Settings → Browsers**, you can turn off or pause takeover, turn off session header reuse, and set rules for sites and file types. VeloDrop keeps local counts of downloads you sent back to the browser and of failed downloads per site, to suggest site rules. You can turn this off in the same place. The extension popup can change the rule for the current site; the app stores it. The extension does not run in private browsing.
@@ -31,6 +33,8 @@ If you have a privacy question or need to report a security issue, see the [proj
 - 应用向你选择的来源请求文件，并使用适用的代理。浏览器交给应用的会话请求头只用于对应的下载地址，发生重定向时不会被转发到另一个地址。
 
 ## 保存位置与控制
+
+扩展会在浏览器会话存储中记录最近一次跳过接管的规则类别和时间，并在 15 分钟内显示。此记录不含文件名或网址。检查替换链接时，应用会向新服务器请求一个字节和完整文件摘要，旧请求中的浏览器凭据不会随之发送。
 
 下载记录和偏好设置保存在本机。进行中的任务可暂存完整下载地址以便完成或续传，历史记录展示的来源地址会去掉查询参数和片段。你可以删除记录，也可以删除记录并将文件移到废纸篓。
 

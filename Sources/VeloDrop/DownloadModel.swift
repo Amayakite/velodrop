@@ -1,4 +1,5 @@
 import AppKit
+import Network
 import Foundation
 import Observation
 import VeloCore
@@ -178,6 +179,8 @@ final class DownloadModel {
     @ObservationIgnored private let engine: AriaEngine
     @ObservationIgnored private var inbox: FolderMonitor?
     @ObservationIgnored private var abandons: FolderMonitor?
+    @ObservationIgnored private let network: NWPathMonitor?
+    @ObservationIgnored private var online = false
     @ObservationIgnored private var loop: Task<Void, Never>?
     @ObservationIgnored private var lockDescriptor: Int32 = -1
     @ObservationIgnored private var shuttingDown = false
@@ -188,7 +191,8 @@ final class DownloadModel {
     @ObservationIgnored private var appliedQueue: [UUID] = []
     @ObservationIgnored private var scheduler: Task<Void, Never>?
 
-    init(workspace: Workspace = .standard()) {
+    init(workspace: Workspace = .standard(), network: NWPathMonitor? = NWPathMonitor()) {
+        self.network = network
         self.workspace = workspace
         existingFilePolicy = ExistingFilePolicy(rawValue: UserDefaults.standard.string(forKey: "existingFilePolicy") ?? "rename") ?? .rename
         simultaneousDownloads = max(1, min(10, UserDefaults.standard.object(forKey: "simultaneousDownloads") as? Int ?? 3))
@@ -275,6 +279,13 @@ final class DownloadModel {
             }
             inbox = FolderMonitor(workspace.inbox) { [weak self] in self?.drainInbox() }
             abandons = FolderMonitor(workspace.abandons) { [weak self] in self?.startLoop() }
+            network?.pathUpdateHandler = { [weak self] path in
+                let available = path.status != .unsatisfied
+                Task { @MainActor [weak self] in
+                    self?.setNetworkAvailable(available)
+                }
+            }
+            network?.start(queue: DispatchQueue(label: "VeloDrop.Network"))
             drainInbox()
             confirmNextIfNeeded()
             refreshMissingFiles()
@@ -407,7 +418,7 @@ final class DownloadModel {
     /// Keeps the Mac from idle sleep and App Nap while downloads run or wait
     /// for their scheduled start, which a sleeping Mac would miss.
     private func refreshWake() {
-        holdWake(transfers.contains { $0.state.running || $0.isScheduled })
+        holdWake(transfers.contains { ($0.state.running && $0.waitingForNetwork != true) || $0.isScheduled })
     }
 
     private func holdWake(_ busy: Bool) {
@@ -447,7 +458,15 @@ final class DownloadModel {
             browserTestTimeout = Task { [weak self] in
                 try? await Task.sleep(for: .seconds(30))
                 guard !Task.isCancelled, let self, self.browserTestID == id else { return }
-                self.finishBrowserTest(error: String(localized: "No test download was received. Check the extension in this browser and try again."))
+                let reason: String
+                if !browser.isRegistered {
+                    reason = String(localized: "Reconnect the native connector in Browser Settings, then test again.")
+                } else if self.workspace.browserConnection(browser.id) == nil {
+                    reason = String(localized: "Open the VeloDrop extension in this browser to check its connection.")
+                } else {
+                    reason = String(localized: "The connector was registered, but the test file did not arrive. Reload the extension and check for competing download extensions.")
+                }
+                self.finishBrowserTest(error: reason)
             }
         } catch {
             browserTestErrors[browser.id] = error.localizedDescription
@@ -549,7 +568,7 @@ final class DownloadModel {
         var added = 0
         for item in items where canDownloadAgain(item) {
             guard let url = link(for: item),
-                  (try? enqueue(url, name: item.name, folder: workspace.directory(for: item).path, start: .now)) != nil
+                  (try? enqueue(url, name: item.name, folder: workspace.directory(for: item).path, start: .now, checksum: item.expectedSHA256)) != nil
             else { continue }
             added += 1
             // The old record only points at a file that is gone, or never existed.
@@ -587,6 +606,59 @@ final class DownloadModel {
         guard let site = siteKey(transfer) else { return }
         setSiteRule(host: site, mode: .browser)
         post(String(localized: "Downloads from \(site) will stay in the browser."))
+    }
+
+    /// Keep the failed task and its staged data until a fresh download is explicitly chosen.
+    func replaceLink(_ id: UUID, with url: URL, startFresh: Bool) async throws -> Bool {
+        guard Transfer.supports(url), let original = transfers.first(where: { $0.id == id }),
+              (original.state == .failed || original.state == .paused) else { throw TransferError.invalidURL }
+        if startFresh {
+            _ = try enqueue(url, name: original.name, folder: original.destinationPath, start: .now,
+                            checksum: original.expectedSHA256)
+            startLoop()
+            return true
+        }
+        let control = workspace.stage(id).appendingPathComponent("payload.aria2")
+        guard !workspace.wasAbandoned(id), original.received > 0,
+              let checksum = original.expectedSHA256, FileManager.default.fileExists(atPath: control.path),
+              await ReplacementLink.canResume(url: url, bytes: original.total, checksum: checksum) else { return false }
+        try Task.checkCancellation()
+        guard transfers.first(where: { $0.id == id }) == original else { throw TransferError.busy }
+        if engine.attached.contains(id) { await engine.remove(id) }
+        guard var current = transfers.first(where: { $0.id == id }), current == original else {
+            throw TransferError.busy
+        }
+        // A user-supplied link starts a new request context. Captured cookies,
+        // authorization, and proxy settings belong only to the original request.
+        browserHeaders.removeValue(forKey: id)
+        current.requiresBrowserSession = nil
+        current.browserHeaderNames = nil
+        current.browserProxy = nil
+        current.effectiveProxy = nil
+        current.url = url
+        current.sourceURL = Transfer.displayURL(url)
+        current.message = nil
+        current.finishedAt = nil
+        current.startAt = nil
+        current.failureHTTPStatus = nil
+        current.diskFull = nil
+        current.readyToPublish = nil
+        current.state = .queued
+        guard save(current) else { throw TransferError.engineUnavailable }
+        startLoop()
+        return true
+    }
+
+    func retrySaving(_ transfer: Transfer, to directory: URL) {
+        guard var item = transfers.first(where: { $0.id == transfer.id }),
+              item.state == .failed, item.diskFull == true, item.readyToPublish == true else { return }
+        item.destinationPath = directory.path
+        guard save(item) else { return }
+        do { finish(item, at: try workspace.publish(item)) }
+        catch {
+            item.message = error.localizedDescription
+            save(item)
+        }
     }
 
     func retrySingleConnection(_ transfer: Transfer) {
@@ -791,8 +863,9 @@ final class DownloadModel {
     /// Adds links typed or pasted by the user. `folder` overrides the default
     /// and per-type folders.
     @discardableResult
-    func add(_ urls: [URL], folder: String? = nil, start: StartOption = .now) throws -> [UUID] {
-        let ids = try urls.map { try enqueue($0, name: nil, folder: folder, start: start) }
+    func add(_ urls: [URL], folder: String? = nil, start: StartOption = .now, checksum: String? = nil) throws -> [UUID] {
+        if let checksum, urls.count != 1 || !Transfer.validSHA256(checksum) { throw TransferError.invalidChecksum }
+        let ids = try urls.map { try enqueue($0, name: nil, folder: folder, start: start, checksum: checksum) }
         if let folder {
             let recent = [folder] + recentFolders.filter { $0 != folder }
             UserDefaults.standard.set(Array(recent.prefix(5)), forKey: "recentFolders")
@@ -802,9 +875,10 @@ final class DownloadModel {
         return ids
     }
 
-    private func enqueue(_ url: URL, name: String?, folder: String?, start: StartOption) throws -> UUID {
+    private func enqueue(_ url: URL, name: String?, folder: String?, start: StartOption, checksum: String? = nil) throws -> UUID {
         guard lockDescriptor >= 0 else { throw TransferError.engineUnavailable }
         var transfer = try Transfer(url: url)
+        transfer.expectedSHA256 = checksum?.lowercased()
         if let name { transfer.name = Transfer.safeName(name) }
         transfer.destinationPath = folder ?? self.folder(forName: transfer.name)
         transfer.existingFilePolicy = existingFilePolicy
@@ -839,6 +913,10 @@ final class DownloadModel {
 
     func pause(_ transfer: Transfer) { change(transfer.id, to: .paused) }
     func resume(_ transfer: Transfer) {
+        if transfer.readyToPublish == true {
+            retrySaving(transfer, to: workspace.directory(for: transfer))
+            return
+        }
         if var item = transfers.first(where: { $0.id == transfer.id }), item.startAt != nil {
             item.startAt = nil
             save(item)
@@ -888,6 +966,7 @@ final class DownloadModel {
     }
 
     func askToConfirm(_ transfer: Transfer) {
+        if confirmation != nil { onBrowserIntake?(); return }
         guard let current = transfers.first(where: { $0.id == transfer.id }),
               current.state == .awaitingConfirmation else { return }
         confirmation = current
@@ -899,9 +978,11 @@ final class DownloadModel {
         confirmation = pending
     }
 
-    func confirm(_ transfer: Transfer, into directory: URL, connections: Int, name: String? = nil, later: Bool = false, filePolicy: ExistingFilePolicy? = nil) {
+    func confirm(_ transfer: Transfer, into directory: URL, connections: Int, name: String? = nil, later: Bool = false, filePolicy: ExistingFilePolicy? = nil, checksum: String? = nil) {
         guard var item = transfers.first(where: { $0.id == transfer.id }),
               item.state == .awaitingConfirmation else { return }
+        if let checksum, !Transfer.validSHA256(checksum) { return }
+        item.expectedSHA256 = checksum?.lowercased()
         item.existingFilePolicy = filePolicy ?? existingFilePolicy
         item.connectionLimit = connections
         if let name { item.name = Transfer.safeName(name) }
@@ -1021,6 +1102,7 @@ final class DownloadModel {
     }
 
     func shutdown() {
+        network?.cancel()
         shuttingDown = true
         loop?.cancel()
         browserTestServer?.stop()
@@ -1031,12 +1113,16 @@ final class DownloadModel {
     }
 
     @discardableResult
-    private func change(_ id: UUID, to state: TransferState, message: String? = nil) -> Bool {
+    private func change(_ id: UUID, to state: TransferState, message: String? = nil, diskFull: Bool = false, readyToPublish: Bool = false, httpStatus: Int? = nil) -> Bool {
         guard var item = transfers.first(where: { $0.id == id }) else { return false }
         if state == .queued, item.url == nil || (item.state.terminal && item.state != .failed) { return false }
         if state == .paused, !item.state.running { return false }
         if state == .canceled, item.state.terminal { return false }
         if state == .failed || state == .handedToBrowser, item.state.terminal { return false }
+        item.waitingForNetwork = nil
+        item.failureHTTPStatus = httpStatus
+        item.diskFull = diskFull ? true : nil
+        item.readyToPublish = readyToPublish ? true : nil
         item.state = state
         item.message = message
         item.speed = 0
@@ -1165,6 +1251,31 @@ final class DownloadModel {
         }
     }
 
+    private func isOffline(_ item: Transfer) -> Bool {
+        guard !online else { return false }
+        let host = item.url?.host?.lowercased()
+        return host != "localhost" && host != "127.0.0.1" && host != "[::1]"
+    }
+
+    private func markNetworkWait(_ item: inout Transfer, _ waiting: Bool) {
+        guard (item.waitingForNetwork == true) != waiting else { return }
+        item.waitingForNetwork = waiting ? true : nil
+        if waiting {
+            item.state = .queued
+            item.speed = 0
+            item.connections = 0
+        }
+        save(item)
+    }
+
+    func setNetworkAvailable(_ available: Bool) {
+        online = available
+        for var item in transfers where item.state.running {
+            markNetworkWait(&item, isOffline(item))
+        }
+        startLoop()
+    }
+
     private func run() async {
         while !Task.isCancelled {
             let snapshot = transfers
@@ -1180,12 +1291,18 @@ final class DownloadModel {
             for id in stale {
                 await engine.remove(id)
             }
-            for item in transfers where item.state == .canceled || item.state == .handedToBrowser || (item.fromBrowser && item.state == .failed) {
+            for item in transfers where item.state == .canceled || item.state == .handedToBrowser || (item.fromBrowser && item.state == .failed && item.expectedSHA256 == nil && item.readyToPublish != true) {
                 try? FileManager.default.removeItem(at: workspace.stage(item.id))
             }
 
-            let running = transfers.filter { $0.state.running }
-            let paused = transfers.filter { $0.state == .paused && engine.attached.contains($0.id) }
+            for var item in transfers where item.state.running {
+                let waiting = isOffline(item)
+                markNetworkWait(&item, waiting)
+            }
+            let running = transfers.filter { $0.state.running && $0.waitingForNetwork != true }
+            let paused = transfers.filter {
+                ($0.state == .paused || $0.waitingForNetwork == true) && engine.attached.contains($0.id)
+            }
             if running.isEmpty && paused.isEmpty {
                 engine.stop()
                 return
@@ -1195,7 +1312,7 @@ final class DownloadModel {
                 try await engine.configureGlobal(concurrent: simultaneousDownloads, speed: effectiveBandwidthLimit)
                 for item in transfers where engine.attached.contains(item.id) && !item.state.terminal {
                     try await engine.configure(item.id, connections: effectiveConnections(item),
-                                               resume: item.state.running)
+                                               resume: item.state.running && !isOffline(item))
                     try await engine.setSpeed(item.id, bytesPerSecond: item.speedLimit ?? 0)
                 }
                 let statuses = try await engine.statuses(Array(engine.attached))
@@ -1214,7 +1331,7 @@ final class DownloadModel {
                     appliedQueue = waiting
                 }
                 for item in ordered {
-                    guard let current = transfers.first(where: { $0.id == item.id }), current.state.running else { continue }
+                    guard let current = transfers.first(where: { $0.id == item.id }), current.state.running, !isOffline(current) else { continue }
                     if let status = statuses[item.id] {
                         if status.status == "paused" {
                             try await attach(current)
@@ -1228,11 +1345,11 @@ final class DownloadModel {
                         do {
                             try await attach(current)
                         } catch {
-                            change(item.id, to: .failed, message: error.localizedDescription)
+                            if !isOffline(current) { change(item.id, to: .failed, message: error.localizedDescription) }
                         }
                     }
                 }
-                if !transfers.contains(where: { $0.state.running }) &&
+                if !transfers.contains(where: { $0.state.running && !isOffline($0) }) &&
                     !paused.contains(where: { statuses[$0.id]?.status == "active" || statuses[$0.id]?.status == "waiting" }) {
                     engine.stop()
                     return
@@ -1240,7 +1357,7 @@ final class DownloadModel {
             } catch {
                 if Task.isCancelled { return }
                 engine.stop()
-                for item in transfers where item.state.running {
+                for item in transfers where item.state.running && !isOffline(item) {
                     change(item.id, to: .failed, message: String(localized: "The download engine disconnected."))
                 }
             }
@@ -1260,6 +1377,11 @@ final class DownloadModel {
     private func finish(_ transfer: Transfer, at file: URL, announce: Bool = true) {
         var completed = transfer
         completed.state = .completed
+        completed.readyToPublish = nil
+        completed.failureHTTPStatus = nil
+        completed.diskFull = nil
+        completed.waitingForNetwork = nil
+        completed.message = nil
         completed.finalPath = file.path
         if let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize {
             completed.received = Int64(size)
@@ -1316,6 +1438,7 @@ final class DownloadModel {
     private func update(_ id: UUID, with status: EngineStatus?) async {
         guard let status, var item = transfers.first(where: { $0.id == id }),
               !item.state.terminal else { return }
+        if isOffline(item) && status.status != "complete" { return }
         let previousConnections = item.connections
         item.received = status.received
         if status.total > 0 { item.total = status.total }
@@ -1338,6 +1461,8 @@ final class DownloadModel {
                 } else {
                     finish(item, at: try workspace.publish(item))
                 }
+            } catch let error as NSError where error.code == NSFileWriteOutOfSpaceError && error.domain == NSCocoaErrorDomain || error.code == Int(ENOSPC) && error.domain == NSPOSIXErrorDomain {
+                fail(item, message: String(localized: "The destination is out of space."), diskFull: true, readyToPublish: true)
             } catch TransferError.fileExists {
                 change(id, to: .canceled, message: TransferError.fileExists.localizedDescription)
             } catch {
@@ -1349,7 +1474,7 @@ final class DownloadModel {
                await retryWithOneConnection(item, status: status, previousConnections: previousConnections) {
                 return
             }
-            fail(item, message: status.explanation)
+            fail(item, message: status.explanation, diskFull: status.errorCode == "9", httpStatus: status.httpStatus)
             if let testID = item.browserTestID, testID == browserTestID {
                 finishBrowserTest(error: status.explanation)
             }
@@ -1380,9 +1505,9 @@ final class DownloadModel {
     /// Marks a download as failed. A browser download goes back to its browser,
     /// which the extension does when it sees the failure, so say so and learn
     /// from it. Other failures are reported in a notification.
-    private func fail(_ item: Transfer, message: String) {
+    private func fail(_ item: Transfer, message: String, diskFull: Bool = false, readyToPublish: Bool = false, httpStatus: Int? = nil) {
         var text = message
-        if item.fromBrowser && item.browserTestID == nil {
+        if item.fromBrowser && item.browserTestID == nil && item.expectedSHA256 == nil && !readyToPublish {
             let returned = item.sourceBrowser.map { String(localized: "Sent back to \($0.name).") }
                 ?? String(localized: "Sent back to the browser.")
             text += " " + returned
@@ -1390,7 +1515,7 @@ final class DownloadModel {
         } else if item.browserTestID == nil && notifyWhenFinished {
             Notifier.shared.failed(item, reason: message)
         }
-        change(item.id, to: .failed, message: text)
+        change(item.id, to: .failed, message: text, diskFull: diskFull, readyToPublish: readyToPublish, httpStatus: httpStatus)
     }
 
     /// Detects a server that answered a browser download with something other

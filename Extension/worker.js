@@ -4,6 +4,18 @@ import {
 } from "./network.js";
 
 const host = "com.amayakite.velodrop";
+// macOS can reparent a short-lived native host before it inspects the browser PID.
+// Prefer an explicit brand over Chromium's shared Chrome/… user-agent token.
+function browserHint() {
+  if (isGecko) return "firefox";
+  const brands = (navigator.userAgentData?.brands ?? []).map(({ brand }) => brand);
+  if (brands.includes("Microsoft Edge") || /Edg\//.test(navigator.userAgent)) return "edge";
+  if (brands.includes("Brave") || navigator.brave) return "brave";
+  if (brands.includes("Vivaldi") || /Vivaldi\//.test(navigator.userAgent)) return "vivaldi";
+  if (brands.includes("Google Chrome") || /HeadlessChrome\//.test(navigator.userAgent)) return "chrome";
+  return undefined;
+}
+const sourceBrowser = browserHint();
 const alarm = "velodrop-watch";
 const prefix = "transfer:";
 const starting = new Set();
@@ -27,7 +39,7 @@ observeResponses();
 function native(message, timeout = 2400) {
   let timer;
   return Promise.race([
-    api.runtime.sendNativeMessage(host, message),
+    api.runtime.sendNativeMessage(host, { ...message, sourceBrowser }),
     new Promise((_, reject) => {
       timer = setTimeout(() => reject(new Error("VeloDrop did not respond")), timeout);
     }),
@@ -115,6 +127,12 @@ function takeoverPaused(rules) {
   return Number.isFinite(rules.pausedUntil) && rules.pausedUntil > Date.now();
 }
 
+// Session storage keeps only the rule category and time. Never store file URLs or names.
+function noteSkippedRule(reason) {
+  void api.storage.session?.set({ skippedRule: { reason, at: Date.now() } }).catch(() => {});
+  return null;
+}
+
 function eligible(item, rules) {
   if (item.paused || item.state !== "in_progress" ||
       (item.danger !== undefined && item.danger !== "safe") ||
@@ -123,17 +141,17 @@ function eligible(item, rules) {
   const url = safeURL(item.finalUrl || item.url);
   if (!url || !safeURL(item.url)) return null;
   if (isBrowserTest(item, rules)) return url;
-  if (!rules.enabled || takeoverPaused(rules)) return null;
+  if (!rules.enabled || takeoverPaused(rules)) return noteSkippedRule("skipInactive");
   const hosts = [url.hostname, normalizedHost(item.url), normalizedHost(item.referrer ?? "")];
   const mode = siteMode(hosts, rules);
-  if (mode === "browser") return null;
+  if (mode === "browser") return noteSkippedRule("skipSite");
   const extension = fileExtension(item.filename);
-  if (extension && (rules.skipExtensions ?? []).includes(extension)) return null;
+  if (extension && (rules.skipExtensions ?? []).includes(extension)) return noteSkippedRule("skipType");
   // Sites and file types the user always sends to VeloDrop skip the size rule.
   if (mode === "velodrop" || (extension && (rules.alwaysExtensions ?? []).includes(extension))) return url;
   const size = item.totalBytes > 0 ? item.totalBytes : item.fileSize;
-  if (!(size > 0)) return rules.minimumMiB > 0 && !rules.takeUnknownSize ? null : url;
-  if (rules.minimumMiB > 0 && size < rules.minimumMiB * 1024 * 1024) return null;
+  if (!(size > 0)) return rules.minimumMiB > 0 && !rules.takeUnknownSize ? noteSkippedRule("skipSize") : url;
+  if (rules.minimumMiB > 0 && size < rules.minimumMiB * 1024 * 1024) return noteSkippedRule("skipSize");
   return url;
 }
 
@@ -192,7 +210,7 @@ async function canHoldGeckoDownload(item, url) {
 
 function payload(item, url, context, handoff, action) {
   return {
-    action,
+    action, sourceBrowser,
     id: handoff.id,
     url: url.href,
     source: item.url,
@@ -470,7 +488,10 @@ if (api.downloads.onDeterminingFilename) {
     if (item.byExtensionId === api.runtime.id || starting.has(item.id)) return;
     starting.add(item.id);
     void currentRules(true).then(async rules => {
-      if (!rules.enabled && !isBrowserTest(item, rules)) return;
+      if (!rules.enabled && !isBrowserTest(item, rules)) {
+        if (!item.incognito) noteSkippedRule("skipInactive");
+        return;
+      }
       const ready = await waitForDownload(item.id, rules);
       if (ready) await takeOver(ready, rules);
     })

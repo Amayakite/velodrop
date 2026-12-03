@@ -39,6 +39,9 @@ jobs:
       - name: Run core checks
         run: swift run -c release VeloCoreChecks
 
+      - name: Check download recovery
+        run: swift test
+
       - name: Validate localizations
         run: plutil -lint Resources/zh-Hans.lproj/Localizable.strings
 
@@ -89,6 +92,9 @@ jobs:
 
       - name: Verify terminal command
         run: node Scripts/cli-smoke.mjs .dist/VeloDrop.app
+
+      - name: Verify renewed download links
+        run: node Scripts/recovery-smoke.mjs .dist/VeloDrop.app
 
       - name: Verify Chrome, Edge, and Firefox
         run: bash Scripts/browser-checks.sh .dist/VeloDrop.app

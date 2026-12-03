@@ -20,7 +20,14 @@ public struct Workspace: Sendable {
 
         init(_ transfer: Transfer) {
             // Older extensions interpret failed as a request to resume Edge.
-            state = transfer.state == .handedToBrowser ? .failed : transfer.state
+            if transfer.waitingForNetwork == true {
+                state = .paused
+            } else if transfer.state == .failed && transfer.fromBrowser && (transfer.expectedSHA256 != nil || transfer.readyToPublish == true) {
+                // The app either owns the complete payload or must enforce a requested checksum.
+                state = .canceled
+            } else {
+                state = transfer.state == .handedToBrowser ? .failed : transfer.state
+            }
             updatedAt = Int64(transfer.updatedAt.timeIntervalSince1970 * 1000)
         }
     }

@@ -28,6 +28,18 @@ public struct Transfer: Codable, Identifiable, Equatable, Sendable {
     public var speed: Int64 = 0
     public var connections: Int = 0
     public var connectionLimit: Int?
+    public var expectedSHA256: String?
+    public var waitingForNetwork: Bool?
+    public var readyToPublish: Bool?
+    public var failureHTTPStatus: Int?
+    public var diskFull: Bool?
+
+    public static func validSHA256(_ value: String) -> Bool {
+        value.utf8.count == 64 && value.utf8.allSatisfy {
+            (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0)
+        }
+    }
+
     public var finalPath: String?
     public var message: String?
     public var sourceURL: URL?
@@ -117,10 +129,12 @@ public struct Transfer: Codable, Identifiable, Equatable, Sendable {
 
 public enum TransferError: LocalizedError {
     case fileExists, invalidURL, engineUnavailable, invalidResponse, missingFile, unexpectedSize, busy
+    case invalidChecksum
     case engine(String)
 
     public var errorDescription: String? {
         switch self {
+        case .invalidChecksum: return String(localized: "Enter a SHA-256 checksum with 64 hexadecimal digits for one file.")
         case .fileExists: return String(localized: "A file with this name already exists. Download skipped.")
         case .invalidURL: return String(localized: "Enter a valid HTTP or HTTPS link.")
         case .engineUnavailable: return String(localized: "The download engine could not start.")

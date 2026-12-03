@@ -7,6 +7,7 @@ private let usage = """
 Usage: velodrop [options] URL [URL ...]
 
   --connections N  Set the connection limit per file (1–16).
+  --sha256 HEX     Verify one file against a 64-digit SHA-256 checksum.
   --dir PATH       Save files to PATH, relative to the current directory.
   --no-ui          Submit without bringing the downloads window forward.
   --wait           Wait for all downloads and report their exit status.
@@ -34,6 +35,7 @@ private enum CommandError: LocalizedError {
 
 private struct Options {
     var connections: Int?
+    var checksum: String?
     var directory: String?
     var showWindow = true
     var wait = false
@@ -54,6 +56,12 @@ private struct Options {
                         throw UsageError("--connections requires an integer from 1 to 16.")
                     }
                     connections = count
+                case "--sha256":
+                    let value = parts.count == 2 ? String(parts[1]) : remaining.next()
+                    guard let value, Transfer.validSHA256(value) else {
+                        throw UsageError("--sha256 requires 64 hexadecimal digits.")
+                    }
+                    checksum = value.lowercased()
                 case "--dir":
                     let value = parts.count == 2 ? String(parts[1]) : remaining.next()
                     guard let value, !value.isEmpty, parts.count == 2 || !value.hasPrefix("--") else {
@@ -80,6 +88,7 @@ private struct Options {
                 urls.append(url)
             }
         }
+        if checksum != nil && urls.count != 1 { throw UsageError("--sha256 requires exactly one URL.") }
         guard !urls.isEmpty else { throw UsageError("Provide at least one HTTP or HTTPS URL.") }
     }
 }
@@ -103,6 +112,7 @@ struct TerminalCLI {
             let options = try Options(arguments)
             let transfers = try options.urls.map { url in
                 var transfer = try Transfer(url: url)
+                transfer.expectedSHA256 = options.checksum
                 transfer.connectionLimit = options.connections
                 transfer.destinationPath = options.directory
                 return transfer

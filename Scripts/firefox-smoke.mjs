@@ -1,3 +1,4 @@
+import { checkDialogs, dialogRoutes } from "./interactive/dialog-checks.mjs";
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -17,6 +18,7 @@ const nativeFiles = join(review, "native");
 const browserFiles = join(review, "browser");
 for (const folder of [data, nativeFiles, browserFiles]) mkdirSync(folder);
 const env = { ...process.env, VELODROP_DATA: data, VELODROP_DESTINATION: nativeFiles, VELODROP_TEST_NO_LAUNCH: "1" };
+if (process.env.VELODROP_DIALOG_PROBE) delete env.VELODROP_TEST_NO_LAUNCH;
 const rules = { enabled: true, minimumMiB: 2, excludedHosts: "", reuseSessionHeaders: true };
 const writeRules = change => writeFileSync(join(data, "browser-rules.json"), JSON.stringify({ ...rules, ...change }));
 writeRules({});
@@ -31,6 +33,7 @@ const driverLog = [];
 const events = [];
 let rejectSignedDownload;
 const routes = [
+  ...dialogRoutes,
   "public.zip", "cookie.zip", "signed.zip?ticket=fixture", "one-shot.zip?ticket=fixture",
   "excluded.zip", "small.zip", "disabled.zip",
 ];
@@ -175,12 +178,6 @@ try {
   const port = portLease.address().port;
   await new Promise(resolve => portLease.close(resolve));
   url = "http://127.0.0.1:" + port;
-  desktop = spawn(join(app, "Contents/MacOS/VeloDrop"), [
-    "-confirmBrowserDownloads", "NO", "-showWindowOnCapture", "NO", "-welcomeCompleted", "YES",
-    "-browserTakeoverEnabled", "YES", "-browserMinimumMiB", "2", "-browserExcludedHosts", "",
-    "-browserReuseSessionHeaders", "YES", "-maxConnections", "4",
-  ], { env: {...env, VELODROP_BACKGROUND_LAUNCH: "1"}, stdio: "ignore" });
-  await until("desktop state folders", () => existsSync(join(data, "app.lock")));
   gecko = spawn(driver, ["--port", String(port), "--allow-system-access"], { env: {...env, MOZ_REMOTE_ALLOW_SYSTEM_ACCESS: "1"}, stdio: ["ignore", "pipe", "pipe"] });
   for (const stream of [gecko.stdout, gecko.stderr]) stream.on("data", d => driverLog.push(String(d)));
   await until("geckodriver startup", () => request("GET", "/status"));
@@ -217,6 +214,24 @@ try {
   assert.equal(connection.extensionVersion, manifest.version);
   console.log("Firefox temporary extension connected to VeloDrop.");
 
+  if (process.env.VELODROP_DIALOG_PROBE) {
+    // WebDriver's element-click command waits for navigation after the click,
+    // even for an attachment. Dispatch it in-page to measure the dialog itself.
+    const clickDownload = async name => {
+      await select(fixtureTab);
+      await script("document.querySelector(arguments[0]).click();", ["#route" + routes.indexOf(name)]);
+    };
+    await checkDialogs({ app, start: clickDownload, records, browserFiles, digest: digest(payload), wait: until, label: "Firefox" });
+    const pid = execFileSync("pgrep", ["-fx", app + "/Contents/MacOS/VeloDrop"], { encoding: "utf8" }).trim();
+    process.kill(Number(pid), "SIGTERM");
+    await until("dialog app exit", () => { try { process.kill(Number(pid), 0); return false; } catch { return true; } });
+  }
+  desktop = spawn(join(app, "Contents/MacOS/VeloDrop"), [
+    "-confirmBrowserDownloads", "NO", "-showWindowOnCapture", "NO", "-welcomeCompleted", "YES",
+    "-browserTakeoverEnabled", "YES", "-browserMinimumMiB", "2", "-browserExcludedHosts", "",
+    "-browserReuseSessionHeaders", "YES", "-maxConnections", "4",
+  ], { env: {...env, VELODROP_BACKGROUND_LAUNCH: "1"}, stdio: "ignore" });
+  await until("desktop state folders", () => existsSync(join(data, "app.lock")));
   for (const filename of ["public.zip", "cookie.zip"]) {
     await start(filename);
     const record = await until("native download for " + filename, () => records()

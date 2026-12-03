@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { execFile, execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -97,6 +97,9 @@ try {
     { encoding: "utf8" }).trim();
   assert.equal((await run("--version")).stdout.trim(), "VeloDrop " + version);
   assert.equal((await run("--connections", "17", base + "/file.zip")).code, 2);
+  assert.equal((await run("--sha256", "invalid", base + "/file.zip")).code, 2);
+  const hash = createHash("sha256").update(payload).digest("hex");
+  assert.equal((await run("--sha256", hash, base + "/a", base + "/b")).code, 2);
   const invalidBatch = await run(base + "/file.zip", "file:///tmp/example");
   assert.equal(invalidBatch.code, 2);
   assert.equal(invalidBatch.stdout, "");
@@ -127,6 +130,11 @@ try {
   assertDownloaded(slowFile, join(destination, "slow.zip"));
   assert.deepEqual(desktopPIDs(), originalPIDs, "A warm command must reuse the running app.");
 
+  const [verified] = taskIDs(await run("--wait", "--no-ui", "--sha256", hash.toUpperCase(), base + "/verified.zip"), 1);
+  assert.equal(assertDownloaded(verified, join(destination, "verified.zip")).expectedSHA256, hash);
+  const [mismatch] = taskIDs(await run("--wait", "--no-ui", "--sha256", "0".repeat(64), base + "/mismatch.zip"), 1, 1);
+  assert.equal(record(mismatch).state, "failed");
+  assert.ok(!existsSync(join(destination, "mismatch.zip")));
   const failure = await run("--no-ui", "--wait", base + "/missing.zip", base + "/good.zip");
   const [missing, good] = taskIDs(failure, 2, 1);
   assert.match(failure.stderr, new RegExp(missing));

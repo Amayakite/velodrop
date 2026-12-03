@@ -230,24 +230,32 @@ final class AppLifecycle: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func updateConfirmationWindow() {
-        if let window = confirmationWindow, confirmingID == model.confirmation?.id {
-            present(window)
+        guard let item = model.confirmation else {
+            let previous = confirmationWindow
+            confirmationWindow = nil
+            confirmingID = nil
+            previous?.close()
             return
         }
-        if let previous = confirmationWindow {
-            previous.makeFirstResponder(nil)
-            if foregroundWindow === previous { foregroundWindow = nil }
-            confirmationWindow = nil
-            previous.close()
+        if let window = confirmationWindow {
+            if confirmingID != item.id {
+                // Keep the key window on the current Space while advancing the queue.
+                window.makeFirstResponder(nil)
+                let host = NSHostingController(rootView: DownloadConfirmationView(transfer: item, model: model)
+                    .id(item.id).vdThemed())
+                window.contentViewController = host
+                host.view.layoutSubtreeIfNeeded()
+                let size = host.view.fittingSize
+                if size.width > 1 && size.height > 1 { window.setContentSize(size) }
+            }
+        } else {
+            confirmationWindow = makeWindow(title: String(localized: "Confirm Download")) {
+                DownloadConfirmationView(transfer: item, model: model).id(item.id)
+            }
+            confirmationWindow?.titleVisibility = .hidden
+            confirmationWindow?.titlebarAppearsTransparent = true
         }
-        confirmingID = model.confirmation?.id
-        confirmationWindow = nil
-        guard let item = model.confirmation else { return }
-        confirmationWindow = makeWindow(title: String(localized: "Confirm Download")) {
-            DownloadConfirmationView(transfer: item, model: model).id(item.id)
-        }
-        confirmationWindow?.titleVisibility = .hidden
-        confirmationWindow?.titlebarAppearsTransparent = true
+        confirmingID = item.id
         present(confirmationWindow)
     }
 
@@ -272,7 +280,7 @@ final class AppLifecycle: NSObject, NSApplicationDelegate, NSWindowDelegate {
             return false
         }
         if sender === confirmationWindow {
-            if let item = model.confirmation, item.id == confirmingID { model.cancel(item) }
+            if let item = model.confirmation, item.id == confirmingID { model.useBrowser(item) }
             return false
         }
         return true

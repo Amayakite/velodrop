@@ -23,6 +23,14 @@ In **Settings → Browsers**, select your browser and follow its connection inst
 
 Choose **Test Download** in VeloDrop to check the connection with a local file. By default, VeloDrop prompts before taking over eligible downloads of at least 2 MiB. Change the filename or destination in that window, or hand the task back to your browser. Site and file-type rules let you keep selected downloads in the browser. Forwarding browser session headers is opt-in. [Privacy policy](docs/PRIVACY.md)
 
+## Recovery and verification (0.13)
+
+If the Mac loses its connection, active and queued downloads wait for the network. Manually paused tasks stay paused. In a browser confirmation window, Escape returns the file to the browser. Additional requests wait while you edit the current filename.
+
+For an installer or disk image, paste the publisher’s SHA-256 in **New Download** or the browser dialog’s **Download Options**. A checksum mismatch fails the task before the file reaches the destination. From the terminal, use `vd --wait --sha256 "$SHA256" "$URL"` with one URL.
+
+For an expired URL, choose **Replace Download Link** in a paused or failed task. Reuse requires saved segments, a pinned SHA-256 and a server returning a matching representation digest and byte range. Otherwise you can explicitly start a fresh download and keep the old task. [Performance measurements](docs/PERFORMANCE.md)
+
 ## Work with the queue
 
 | To… | Use… |

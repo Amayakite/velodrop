@@ -15,6 +15,7 @@ private struct Request: Codable {
     var mimeType: String?
     var headers: [String: String]?
     var proxy: BrowserProxy?
+    var sourceBrowser: BrowserID?
     var extensionVersion: String?
     var host: String?
     var mode: String?
@@ -31,8 +32,9 @@ private struct Reply: Encodable {
     var testURL: URL?
 }
 
-private func handle(_ data: Data, bundle: URL, browser: BrowserID?) throws -> Reply {
+private func handle(_ data: Data, bundle: URL, browser detectedBrowser: BrowserID?) throws -> Reply {
     let request = try JSONDecoder().decode(Request.self, from: data)
+    let browser = detectedBrowser ?? request.sourceBrowser
     let workspace = Workspace.standard()
     try workspace.prepare()
 

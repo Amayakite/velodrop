@@ -12,6 +12,7 @@ let package = Package(
     ],
     targets: [
         .target(name: "VeloCore"),
+        .testTarget(name: "DownloadRecoveryTests", dependencies: ["VeloDrop", "VeloCore"]),
         .executableTarget(name: "VeloDrop", dependencies: ["VeloCore"]),
         .executableTarget(name: "VeloBridge", dependencies: ["VeloCore"]),
         .executableTarget(name: "VeloDropCLI", dependencies: ["VeloCore"]),

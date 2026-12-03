@@ -163,6 +163,8 @@ struct DownloadRow: View {
         switch transfer.state {
         case .awaitingConfirmation:
             return transfer.sourceBrowser?.name ?? String(localized: "From Browser")
+        case .queued where transfer.waitingForNetwork == true:
+            return Format.bytes(transfer.received)
         case .queued:
             guard let queuePosition else { return String(localized: "Waiting for a free slot") }
             return queuePosition == 0 ? String(localized: "Up next") : String(localized: "\(queuePosition + 1) in queue")
@@ -476,7 +478,7 @@ extension Transfer {
     var statusText: String {
         switch state {
         case .awaitingConfirmation: String(localized: "Waiting for confirmation")
-        case .queued: String(localized: "Waiting")
+        case .queued: waitingForNetwork == true ? String(localized: "Waiting for network") : String(localized: "Waiting")
         case .downloading: fraction.map { String(format: "%.0f%%", $0 * 100) } ?? String(localized: "Downloading")
         case .paused: isScheduled ? String(localized: "Scheduled") : String(localized: "Paused")
         case .completed: String(localized: "Completed")

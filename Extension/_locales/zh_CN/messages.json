@@ -82,5 +82,9 @@
   },
   "menuBrowserDownload": {
     "message": "用浏览器下载链接（不接管）"
-  }
+  },
+  "skipInactive": { "message": "最近一次跳过接管：已关闭或暂停接管。" },
+  "skipSite": { "message": "最近一次跳过接管：网站规则指定由浏览器下载。" },
+  "skipType": { "message": "最近一次跳过接管：文件类型规则指定由浏览器下载。" },
+  "skipSize": { "message": "最近一次跳过接管：文件不符合大小规则。" }
 }

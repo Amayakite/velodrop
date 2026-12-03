@@ -10,6 +10,7 @@ struct AddDownloadsView: View {
     let initialText: String
     @Environment(\.dismiss) private var dismiss
     @State private var text: String
+    @State private var checksum = ""
     @State private var error: String?
     /// nil saves each file to the default folder, or its file-type folder.
     @State private var folder: String?
@@ -70,6 +71,10 @@ struct AddDownloadsView: View {
                     }
                 }
                 options
+                if valid.count == 1 || !checksum.isEmpty {
+                    TextField("SHA-256 (optional)", text: $checksum)
+                        .textFieldStyle(.roundedBorder)
+                }
                 if let error {
                     Label(error, systemImage: "exclamationmark.circle")
                         .font(.system(size: 11))
@@ -242,7 +247,7 @@ struct AddDownloadsView: View {
             option = .at(ScheduleTime.next(hour: parts.hour ?? 1, minute: parts.minute ?? 0))
         }
         do {
-            try model.add(urls, folder: folder, start: option)
+            try model.add(urls, folder: folder, start: option, checksum: checksum.isEmpty ? nil : checksum)
             dismiss()
         } catch {
             self.error = error.localizedDescription
@@ -504,5 +509,53 @@ struct DeleteDownloadsView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.vdPlain)
+    }
+}
+
+struct ReplacementLinkView: View {
+    let transfer: Transfer
+    let model: DownloadModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var link = ""
+    @State private var needsRestart = false
+    @State private var checking = false
+    @State private var error: String?
+    @State private var task: Task<Void, Never>?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Replace Download Link…").font(.headline)
+            Text(transfer.name).lineLimit(1)
+            TextField("New download URL", text: $link)
+                .disabled(checking)
+                .onChange(of: link) { needsRestart = false; error = nil }
+            if needsRestart {
+                Text("The existing data could not be verified for this link. Start a new download and keep the original task?")
+                    .foregroundStyle(.secondary)
+            }
+            if let error { Text(error).foregroundStyle(.red) }
+            HStack {
+                if checking { ProgressView().controlSize(.small) }
+                Spacer()
+                Button("Cancel") { task?.cancel(); dismiss() }.keyboardShortcut(.cancelAction)
+                Button(needsRestart ? "Start New Download" : "Check Link") {
+                    guard let url = URL(string: link.trimmingCharacters(in: .whitespacesAndNewlines)),
+                          Transfer.supports(url) else { error = TransferError.invalidURL.localizedDescription; return }
+                    checking = true
+                    task = Task {
+                        defer { checking = false }
+                        do {
+                            let replaced = try await model.replaceLink(transfer.id, with: url, startFresh: needsRestart)
+                            if replaced { dismiss() } else { needsRestart = true }
+                        } catch { self.error = error.localizedDescription }
+                    }
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(checking || link.isEmpty)
+            }
+        }
+        .padding(20)
+        .frame(width: 440)
+        .onDisappear { task?.cancel() }
     }
 }
